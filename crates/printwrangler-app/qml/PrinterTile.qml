@@ -113,7 +113,7 @@ Rectangle {
     function stateColor(state) {
         switch (state) {
         case "printing":
-            return Kirigami.Theme.highlightColor;
+            return "#1bb3fa"; // brighter than the theme's highlight, to read over video
         case "paused":
         case "startup":
         case "connecting":

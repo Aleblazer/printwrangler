@@ -46,6 +46,8 @@ Kirigami.ApplicationWindow {
         property bool fullScreen: false
         // JSON: printer key -> { crop: bool, camera: webcam name }
         property string tiles: "{}"
+        // The console panel's width, as dragged; 0 for the default.
+        property int consoleWidth: 0
     }
 
     // What tiles use to read and write their remembered choices.
@@ -114,9 +116,27 @@ Kirigami.ApplicationWindow {
     }
 
     // The console panel, for the printer with this key.
+    // The console sits beside the cameras, which make room for it, so it
+    // never covers the printer it's for.
+    property string consoleKey: ""
+    readonly property bool consoleOpen: consoleKey !== ""
     function openConsole(key) {
-        consoleDrawer.key = key;
-        consoleDrawer.open();
+        if (consoleKey === key) {
+            closeConsole(); // the tile's console button toggles it
+            return;
+        }
+        if (consoleKey !== "") {
+            appBackend.command(JSON.stringify({ type: "console", key: consoleKey, open: false }));
+        }
+        consoleKey = key;
+        appBackend.command(JSON.stringify({ type: "console", key: key, open: true }));
+        Qt.callLater(consolePanel.focusInput);
+    }
+    function closeConsole() {
+        if (consoleKey !== "") {
+            appBackend.command(JSON.stringify({ type: "console", key: consoleKey, open: false }));
+        }
+        consoleKey = "";
     }
 
     // Print controls: cancelling and emergency stops ask first.
@@ -183,52 +203,15 @@ Kirigami.ApplicationWindow {
     }
     Shortcut {
         sequence: "Esc"
-        enabled: consoleDrawer.drawerOpen || root.pageStack.layers.depth > 1 || root.fullScreen
+        enabled: root.consoleOpen || root.pageStack.layers.depth > 1 || root.fullScreen
         onActivated: {
-            if (consoleDrawer.drawerOpen) {
-                consoleDrawer.close();
+            if (root.pageStack.layers.depth === 1 && root.consoleOpen) {
+                root.closeConsole();
             } else if (root.pageStack.layers.depth > 1) {
                 root.pageStack.layers.pop();
             } else {
                 root.showNormal();
             }
-        }
-    }
-
-    Kirigami.OverlayDrawer {
-        id: consoleDrawer
-
-        property string key: ""
-        readonly property var printer: root.printers.find(p => p.key === key) || null
-
-        edge: Qt.RightEdge
-        // Beside the cameras rather than over a dimmed window. Non-modal
-        // drawers start open unless told otherwise.
-        modal: false
-        drawerOpen: false
-        handleVisible: false
-        width: Math.min(root.width * 0.9, Math.max(Kirigami.Units.gridUnit * 22, root.width * 0.38))
-        leftPadding: 0
-        rightPadding: 0
-        topPadding: 0
-        bottomPadding: 0
-
-        onOpened: {
-            appBackend.command(JSON.stringify({ type: "console", key: key, open: true }));
-            consolePanel.focusInput();
-        }
-        onClosed: appBackend.command(JSON.stringify({ type: "console", key: key, open: false }))
-        onKeyChanged: if (opened) appBackend.command(JSON.stringify({ type: "console", key: key, open: true }))
-
-        contentItem: ConsolePanel {
-            id: consolePanel
-            implicitWidth: consoleDrawer.width
-            printer: consoleDrawer.printer
-            backend: appBackend
-            canSend: root.options.console_commands === true
-            canControl: root.options.print_controls === true
-            onControlRequested: action => root.control(consoleDrawer.key, action)
-            onCloseRequested: consoleDrawer.close()
         }
     }
 
@@ -325,7 +308,10 @@ Kirigami.ApplicationWindow {
         Item {
             id: wall
 
-            anchors.fill: parent
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: consoleDock.left
             anchors.margins: spacing
 
             readonly property real spacing: Kirigami.Units.smallSpacing
@@ -382,13 +368,70 @@ Kirigami.ApplicationWindow {
             }
         }
 
+        // The console, docked at the right. Drag its left edge to resize it.
+        Rectangle {
+            id: consoleDock
+
+            readonly property real wanted: viewSettings.consoleWidth > 0 ? viewSettings.consoleWidth
+                                                                         : Math.max(Kirigami.Units.gridUnit * 22, wallPage.width * 0.32)
+            readonly property real maxWidth: Math.max(Kirigami.Units.gridUnit * 12, wallPage.width - Kirigami.Units.gridUnit * 10)
+
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            width: root.consoleOpen ? Math.min(wanted, maxWidth) : 0
+            visible: width > 0
+            clip: true
+            color: Kirigami.Theme.backgroundColor
+            Kirigami.Theme.colorSet: Kirigami.Theme.Window
+            Kirigami.Theme.inherit: false
+
+            ConsolePanel {
+                id: consolePanel
+                anchors.fill: parent
+                anchors.leftMargin: 1
+                printer: root.printers.find(p => p.key === root.consoleKey) || null
+                backend: appBackend
+                canSend: root.options.console_commands === true
+                canControl: root.options.print_controls === true
+                onControlRequested: action => root.control(root.consoleKey, action)
+                onCloseRequested: root.closeConsole()
+            }
+
+            Kirigami.Separator {
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+            }
+            // Resize handle along the left edge.
+            MouseArea {
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                width: Kirigami.Units.smallSpacing * 2
+                cursorShape: Qt.SplitHCursor
+                property real startX: 0
+                property real startWidth: 0
+                onPressed: mouse => {
+                    startX = mapToItem(wallPage, mouse.x, 0).x;
+                    startWidth = consoleDock.width;
+                }
+                onPositionChanged: mouse => {
+                    const x = mapToItem(wallPage, mouse.x, 0).x;
+                    const w = Math.round(startWidth + startX - x);
+                    viewSettings.consoleWidth = Math.max(Kirigami.Units.gridUnit * 14, Math.min(consoleDock.maxWidth, w));
+                }
+                onDoubleClicked: viewSettings.consoleWidth = 0
+            }
+        }
+
         // Floating toolbar.
         Rectangle {
             id: chrome
 
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.right: consoleDock.left
             height: bar.implicitHeight + Kirigami.Units.smallSpacing * 2
             opacity: wallPage.chromeShown ? 1 : 0
             visible: opacity > 0

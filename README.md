@@ -81,6 +81,9 @@ controls:
 - **Click the terminal icon** on a tile (or **Console** in its menu) to see
   the printer's console: Moonraker's recent history, then live output, with
   errors in red. A red dot on the icon means errors you haven't seen yet.
+  The console docks at the right and the cameras rearrange to make room, so
+  it never covers one. Drag its left edge to resize it (double-click the
+  edge for the default width), and click the icon again to close it.
   With console commands on, a command line appears at the bottom (Up and
   Down recall earlier commands).
 - With print controls on, the console and the tile menu offer **Pause**,
