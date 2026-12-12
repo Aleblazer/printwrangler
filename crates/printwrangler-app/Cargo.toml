@@ -11,14 +11,20 @@ cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_full"] }
 gstreamer = "0.25.4"
 gstreamer-app = "0.25.2"
+gstreamer-sdp = "0.25.3"
 gstreamer-video = "0.25.4"
+gstreamer-webrtc = "0.25.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 mdns-sd = "0.22.1"
+# TLS through rustls with the ring backend: aws-lc fails to link here, and the
+# system OpenSSL is newer than the openssl crate supports.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring", "logging"] }
+rustls-native-certs = "0.8"
 printwrangler-core = { path = "../printwrangler-core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tungstenite = "0.30.0"
-ureq = { version = "3.6.0", default-features = false }
+tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
 
 [build-dependencies]
 cxx-qt-build = "0.10"

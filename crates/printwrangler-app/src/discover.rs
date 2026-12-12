@@ -57,7 +57,7 @@ pub fn start(events: Sender<Event>) -> Discovery {
 fn browse(events: &Sender<Event>, stop: &AtomicBool) -> Result<(), String> {
     let daemon = ServiceDaemon::new().map_err(|e| e.to_string())?;
     let receivers = [MOONRAKER, SNAPMAKER].map(|ty| daemon.browse(ty).map_err(|e| e.to_string()));
-    let agent = crate::camera::http_agent();
+    let agent = crate::tls::http_agent(false);
     let mut found: BTreeMap<String, Found> = BTreeMap::new();
 
     while !stop.load(Ordering::Relaxed) {

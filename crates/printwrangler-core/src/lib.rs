@@ -3,5 +3,8 @@
 
 pub mod camera;
 pub mod config;
+pub mod console;
+pub mod filament;
 pub mod grid;
+pub mod notify;
 pub mod status;

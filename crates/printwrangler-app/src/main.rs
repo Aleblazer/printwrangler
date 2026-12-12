@@ -3,13 +3,15 @@ mod camera;
 mod discover;
 mod moonraker;
 mod runtime;
+mod tls;
+mod webrtc;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use printwrangler_core::config::{self, PrinterConfig};
+use printwrangler_core::config::{self, Config, PrinterConfig};
 
 const USAGE: &str = "\
 Usage: printwrangler [OPTIONS] [HOST...]
@@ -65,37 +67,35 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
-/// Reads the config, writing a commented example when there is none.
-fn load_printers(args: &Args) -> Result<(Vec<PrinterConfig>, PathBuf), String> {
+/// Reads the config, writing a commented example when there is none. Hosts
+/// on the command line replace its printers but keep its options.
+fn load_config(args: &Args) -> Result<(Config, PathBuf), String> {
     let path = args.config.clone().unwrap_or_else(config::default_path);
+    let mut config = match std::fs::read_to_string(&path) {
+        Ok(text) => config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if args.hosts.is_empty() {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&path, config::EXAMPLE);
+            }
+            Config::default()
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     if !args.hosts.is_empty() {
-        let printers = args
+        config.printers = args
             .hosts
             .iter()
             .map(|h| PrinterConfig::from_host(h))
             .collect();
-        return Ok((printers, path));
     }
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok((
-            config::parse(&text)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .printers,
-            path,
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(&path, config::EXAMPLE);
-            Ok((Vec::new(), path))
-        }
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    Ok((config, path))
 }
 
 /// Runs the runtime without Qt and reports what it saw.
-fn probe(printers: Vec<PrinterConfig>, source: runtime::Source, seconds: u64) {
+fn probe(config: Config, source: runtime::Source, seconds: u64) {
     #[derive(Default)]
     struct Seen {
         frames: u64,
@@ -109,6 +109,9 @@ fn probe(printers: Vec<PrinterConfig>, source: runtime::Source, seconds: u64) {
         fn state(&self, json: String) {
             *self.0.lock().unwrap() = json;
         }
+        fn notify(&self, notice: &printwrangler_core::notify::Notice) {
+            println!("notification: {} - {}", notice.title, notice.body);
+        }
     }
 
     let frames_seen = seen.clone();
@@ -119,7 +122,7 @@ fn probe(printers: Vec<PrinterConfig>, source: runtime::Source, seconds: u64) {
         s.size = (w, h);
     });
     let started = Instant::now();
-    runtime::start(printers, source, frames, Box::new(Print(latest.clone())));
+    runtime::start(config, source, frames, Box::new(Print(latest.clone())));
     std::thread::sleep(Duration::from_secs(seconds));
     let elapsed = started.elapsed().as_secs_f64();
 
@@ -168,7 +171,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let (printers, path) = match load_printers(&args) {
+    let (config, path) = match load_config(&args) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("printwrangler: {e}");
@@ -189,12 +192,12 @@ fn main() {
         persist: args.hosts.is_empty(),
     };
     if args.probe {
-        probe(printers, source, args.seconds);
+        probe(config, source, args.seconds);
         // Worker threads are still blocked in network reads.
         std::process::exit(0);
     }
 
-    *bridge::PENDING.lock().unwrap() = Some((printers, source));
+    *bridge::PENDING.lock().unwrap() = Some((config, source));
     let code = bridge::run_app();
     std::process::exit(code);
 }

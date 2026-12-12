@@ -16,8 +16,13 @@ Rectangle {
     property var viewMemory
     // Window-wide actions offered at the end of the context menu.
     property list<QtObject> appActions
+    // App options (appState.options): print controls show only when on.
+    property var options: ({})
 
     signal editRequested
+    signal consoleRequested
+    // "pause", "resume", "cancel" or "estop"; Main asks before the last two.
+    signal controlRequested(string action)
 
     // Click a thumbnail to make it the main camera; double-click to crop or fit;
     // scroll or pinch to zoom and drag to pan. All of it is remembered by
@@ -81,6 +86,19 @@ Rectangle {
         return status ? status.state : "connecting";
     }
     readonly property bool active: printState === "printing" || printState === "paused"
+    readonly property bool online: printer !== undefined && printer !== null && printer.connection === "online"
+    readonly property int consoleErrors: printer && printer.console ? printer.console.errors : 0
+    readonly property var slots: status && status.slots ? status.slots : []
+    readonly property var spool: printer ? printer.spool : null
+    // One line about the filament in use: the Spoolman spool, else the active slot.
+    readonly property string filamentText: {
+        const grams = w => w === null || w === undefined ? "" : ` · ${Math.round(w)} g left`;
+        if (spool) {
+            return [spool.name, spool.material].filter(s => s).join(" · ") + grams(spool.remainingWeight);
+        }
+        const a = slots.find(s => s.active);
+        return a ? [a.label, a.name || a.material].filter(s => s).join(" · ") : "";
+    }
     // Size classes: full detail, one line, or just a name and a bar.
     readonly property bool compact: width < Kirigami.Units.gridUnit * 18 || height < Kirigami.Units.gridUnit * 10
     readonly property bool tiny: width < Kirigami.Units.gridUnit * 9 || height < Kirigami.Units.gridUnit * 5
@@ -138,12 +156,13 @@ Rectangle {
         camera: info ? info.id : ""
         flipHorizontal: info ? info.flipH : false
         flipVertical: info ? info.flipV : false
+        cameraRotation: info ? info.rotation : 0
 
         // Reports the whole picture's size as drawn, so a cropped or zoomed
         // view asks for more pixels (never more than the camera sends).
         function report() {
             if (camera !== "") {
-                const w = shownWidth > 0 ? shownWidth : width;
+                const w = sourceWidth > 0 ? sourceWidth : width;
                 const h = frameSize.width > 0 ? w * frameSize.height / frameSize.width : height;
                 tile.backend.command(JSON.stringify({
                     type: "viewport",
@@ -153,7 +172,7 @@ Rectangle {
                 }));
             }
         }
-        onShownWidthChanged: reportTimer.restart()
+        onSourceWidthChanged: reportTimer.restart()
         onWidthChanged: reportTimer.restart()
         onHeightChanged: reportTimer.restart()
         onCameraChanged: reportTimer.restart()
@@ -254,6 +273,11 @@ Rectangle {
             }
         }
         QQC2.MenuItem {
+            text: tile.consoleErrors > 0 ? `Console (${tile.consoleErrors} new error${tile.consoleErrors === 1 ? "" : "s"})` : "Console"
+            icon.name: "utilities-terminal"
+            onTriggered: tile.consoleRequested()
+        }
+        QQC2.MenuItem {
             text: "Open Web Interface"
             icon.name: "internet-services"
             onTriggered: Qt.openUrlExternally(tile.printer.webUrl)
@@ -262,6 +286,36 @@ Rectangle {
             text: "Edit Printer…"
             icon.name: "document-edit"
             onTriggered: tile.editRequested()
+        }
+        // Print controls, only when turned on in Settings. Hidden menu items
+        // also need no height, or they leave gaps.
+        QQC2.MenuSeparator {
+            visible: tile.options.print_controls === true
+            height: visible ? implicitHeight : 0
+        }
+        QQC2.MenuItem {
+            visible: tile.options.print_controls === true
+            height: visible ? implicitHeight : 0
+            text: tile.printState === "paused" ? "Resume" : "Pause"
+            icon.name: tile.printState === "paused" ? "media-playback-start" : "media-playback-pause"
+            enabled: tile.online && tile.active
+            onTriggered: tile.controlRequested(tile.printState === "paused" ? "resume" : "pause")
+        }
+        QQC2.MenuItem {
+            visible: tile.options.print_controls === true
+            height: visible ? implicitHeight : 0
+            text: "Cancel Print…"
+            icon.name: "process-stop"
+            enabled: tile.online && tile.active
+            onTriggered: tile.controlRequested("cancel")
+        }
+        QQC2.MenuItem {
+            visible: tile.options.print_controls === true
+            height: visible ? implicitHeight : 0
+            text: "Emergency Stop…"
+            icon.name: "dialog-warning"
+            enabled: tile.online
+            onTriggered: tile.controlRequested("estop")
         }
         QQC2.MenuSeparator {}
         Instantiator {
@@ -398,6 +452,34 @@ Rectangle {
                     text: Math.floor((tile.status ? tile.status.progress : 0) * 100) + "%"
                     font.bold: true
                 }
+                // Console, with a dot for errors not yet seen.
+                QQC2.ToolButton {
+                    visible: !tile.tiny
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
+                    Layout.preferredHeight: Layout.preferredWidth
+                    padding: Kirigami.Units.smallSpacing
+                    icon.name: "utilities-terminal"
+                    icon.width: Kirigami.Units.iconSizes.small
+                    icon.height: Kirigami.Units.iconSizes.small
+                    display: QQC2.AbstractButton.IconOnly
+                    text: tile.consoleErrors > 0 ? `Console: ${tile.consoleErrors} new error${tile.consoleErrors === 1 ? "" : "s"}`
+                                                 : "Console"
+                    onClicked: tile.consoleRequested()
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+
+                    Rectangle {
+                        visible: tile.consoleErrors > 0
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        width: Kirigami.Units.smallSpacing * 2
+                        height: width
+                        radius: width / 2
+                        color: Kirigami.Theme.negativeTextColor
+                        border.color: "black"
+                    }
+                }
             }
 
             // Progress bar
@@ -422,6 +504,57 @@ Rectangle {
                 text: tile.status ? tile.status.filename.replace(/^.*\//, "").replace(/\.gcode$/i, "") : ""
                 elide: Text.ElideMiddle
                 opacity: 0.85
+            }
+
+            // Filament: a swatch per tool or MMU gate (ringed when in use,
+            // hollow when empty), then the spool or active filament.
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !tile.compact && (tile.slots.length > 0 || tile.filamentText !== "")
+                spacing: Kirigami.Units.smallSpacing
+
+                Repeater {
+                    model: tile.slots.length
+
+                    Rectangle {
+                        id: swatch
+                        required property int index
+                        readonly property var slot: tile.slots[index]
+
+                        implicitWidth: Kirigami.Units.iconSizes.small
+                        implicitHeight: implicitWidth
+                        radius: width / 2
+                        color: slot && slot.loaded && slot.color ? slot.color : "transparent"
+                        border.width: slot && slot.active ? 2 : 1
+                        border.color: slot && slot.active ? Kirigami.Theme.highlightColor : Qt.rgba(1, 1, 1, 0.5)
+
+                        HoverHandler {
+                            id: swatchHover
+                        }
+                        QQC2.ToolTip.visible: swatchHover.hovered
+                        QQC2.ToolTip.text: swatch.slot
+                                           ? [swatch.slot.label, swatch.slot.name || swatch.slot.material,
+                                              swatch.slot.loaded ? "" : "empty", swatch.slot.active ? "in use" : ""]
+                                             .filter(s => s).join(" · ")
+                                           : ""
+                    }
+                }
+                Rectangle {
+                    // Spoolman spool without slots: its colour alone.
+                    visible: tile.slots.length === 0 && tile.spool !== null && !!tile.spool.color
+                    implicitWidth: Kirigami.Units.iconSizes.small
+                    implicitHeight: implicitWidth
+                    radius: width / 2
+                    color: tile.spool && tile.spool.color ? tile.spool.color : "transparent"
+                    border.color: Qt.rgba(1, 1, 1, 0.5)
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                    text: tile.filamentText
+                    elide: Text.ElideRight
+                    opacity: 0.85
+                }
             }
 
             RowLayout {

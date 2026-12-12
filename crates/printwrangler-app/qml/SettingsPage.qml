@@ -3,8 +3,8 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-// Printers: edit, reorder and remove them, and add ones found on the network.
-// Every change applies (and is saved) at once.
+// Printers (edit, reorder and remove them, and add ones found on the network)
+// and app options. Every change applies (and is saved) at once.
 Kirigami.ScrollablePage {
     id: page
 
@@ -20,10 +20,16 @@ Kirigami.ScrollablePage {
                                                                   && !printers.some(p => p.config.host === f.host));
     }
 
-    title: "Printers"
+    title: "Settings"
 
     function configs() {
         return printers.map(p => p.config);
+    }
+    readonly property var options: appState ? appState.options : ({})
+    function setOption(key, value) {
+        const o = Object.assign({}, options);
+        o[key] = value;
+        backend.command(JSON.stringify({ type: "setOptions", options: o }));
     }
     function apply(list) {
         backend.command(JSON.stringify({ type: "setPrinters", printers: list }));
@@ -250,6 +256,59 @@ Kirigami.ScrollablePage {
                     }
                 }
             }
+        }
+
+        Kirigami.ListSectionHeader {
+            Layout.fillWidth: true
+            text: "Notifications"
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            text: "Show a desktop notification when a print…"
+            wrapMode: Text.Wrap
+        }
+        Repeater {
+            model: [
+                { key: "notify_finished", text: "Finishes" },
+                { key: "notify_paused", text: "Pauses, e.g. for a filament change or runout" },
+                { key: "notify_failed", text: "Fails, is cancelled, or Klipper shuts down" },
+                { key: "notify_connection_lost", text: "Loses its connection for more than 30 seconds" }
+            ]
+            delegate: QQC2.CheckBox {
+                required property var modelData
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                text: modelData.text
+                checked: page.options[modelData.key] === true
+                onToggled: page.setOption(modelData.key, checked)
+            }
+        }
+        QQC2.Button {
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            text: "Send Test Notification"
+            icon.name: "notifications"
+            onClicked: page.backend.command(JSON.stringify({ type: "testNotification" }))
+        }
+
+        Kirigami.ListSectionHeader {
+            Layout.fillWidth: true
+            text: "Control"
+        }
+        QQC2.Label {
+            Layout.fillWidth: true
+            text: "PrintWrangler only watches your printers unless these are on. They apply to every printer."
+            wrapMode: Text.Wrap
+        }
+        QQC2.CheckBox {
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            text: "Send G-code from the console"
+            checked: page.options.console_commands === true
+            onToggled: page.setOption("console_commands", checked)
+        }
+        QQC2.CheckBox {
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            text: "Pause, resume and cancel prints, and emergency stop"
+            checked: page.options.print_controls === true
+            onToggled: page.setOption("print_controls", checked)
         }
 
         QQC2.Label {

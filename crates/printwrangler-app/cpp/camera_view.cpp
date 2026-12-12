@@ -7,6 +7,7 @@
 #include <QWheelEvent>
 #include <QSGImageNode>
 #include <QSGTexture>
+#include <QSGTransformNode>
 
 #include <algorithm>
 #include <cmath>
@@ -35,7 +36,7 @@ void CameraView::setFill(bool fill)
         m_fill = fill;
         Q_EMIT fillChanged();
         applyView(m_zoom, m_center);
-        Q_EMIT viewChanged(); // canPan and shownWidth follow fill
+        Q_EMIT viewChanged(); // canPan and sourceWidth follow fill
         update();
     }
 }
@@ -54,6 +55,19 @@ void CameraView::setFlipVertical(bool flip)
     if (flip != m_flipV) {
         m_flipV = flip;
         Q_EMIT flipChanged();
+        update();
+    }
+}
+
+void CameraView::setCameraRotation(int degrees)
+{
+    degrees = ((degrees % 360) + 360) % 360;
+    degrees -= degrees % 90;
+    if (degrees != m_rotation) {
+        m_rotation = degrees;
+        Q_EMIT flipChanged();
+        applyView(m_zoom, m_center);
+        Q_EMIT viewChanged(); // the picture's shape changed
         update();
     }
 }
@@ -136,19 +150,26 @@ void CameraView::resetView()
     applyView(1.0, QPointF(0.5, 0.5));
 }
 
+QSizeF CameraView::pictureSize() const
+{
+    const QSizeF img = m_image.size();
+    return m_rotation % 180 == 90 ? img.transposed() : img;
+}
+
 qreal CameraView::baseScale() const
 {
     if (m_image.isNull() || width() <= 0 || height() <= 0) {
         return 0;
     }
-    const qreal sx = width() / m_image.width();
-    const qreal sy = height() / m_image.height();
+    const QSizeF picture = pictureSize();
+    const qreal sx = width() / picture.width();
+    const qreal sy = height() / picture.height();
     return m_fill ? qMax(sx, sy) : qMin(sx, sy);
 }
 
 QSizeF CameraView::shownSize(qreal zoom) const
 {
-    return QSizeF(m_image.size()) * (baseScale() * zoom);
+    return pictureSize() * (baseScale() * zoom);
 }
 
 QPointF CameraView::origin() const
@@ -227,22 +248,27 @@ void CameraView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeom
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     if (newGeometry.size() != oldGeometry.size()) {
         applyView(m_zoom, m_center);
-        Q_EMIT viewChanged(); // shownWidth follows the item size
+        Q_EMIT viewChanged(); // sourceWidth follows the item size
     }
 }
 
 QSGNode *CameraView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 {
-    auto *node = static_cast<QSGImageNode *>(old);
+    auto *root = static_cast<QSGTransformNode *>(old);
     if (m_image.isNull() || width() <= 0 || height() <= 0) {
-        delete node;
+        delete root;
         return nullptr;
     }
-    if (!node) {
+    QSGImageNode *node = nullptr;
+    if (!root) {
+        root = new QSGTransformNode;
         node = window()->createImageNode();
         node->setOwnsTexture(true); // setTexture() then deletes the previous one
         node->setFiltering(QSGTexture::Linear);
+        root->appendChildNode(node);
         m_textureDirty = true;
+    } else {
+        node = static_cast<QSGImageNode *>(root->firstChild());
     }
     if (m_textureDirty) {
         node->setTexture(window()->createTextureFromImage(m_image));
@@ -251,21 +277,46 @@ QSGNode *CameraView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 
     const QSizeF img = m_image.size();
     const qreal scale = baseScale() * m_zoom;
-    const QRectF whole(origin(), img * scale);
+    // Everything up to here is in the shown (flipped and rotated) picture.
+    const QRectF whole(origin(), pictureSize() * scale);
     // Crop the source rather than drawing outside the item.
     const QRectF target = whole.intersected(boundingRect());
-    QRectF source((target.x() - whole.x()) / scale, (target.y() - whole.y()) / scale,
-                  target.width() / scale, target.height() / scale);
+    const QRectF shown((target.x() - whole.x()) / scale, (target.y() - whole.y()) / scale,
+                       target.width() / scale, target.height() / scale);
+    // Undo the rotation: the same region in the flipped frame's pixels.
+    QRectF flipped;
+    switch (m_rotation) {
+    case 90:
+        flipped = QRectF(shown.y(), img.height() - shown.right(), shown.height(), shown.width());
+        break;
+    case 180:
+        flipped = QRectF(img.width() - shown.right(), img.height() - shown.bottom(), shown.width(), shown.height());
+        break;
+    case 270:
+        flipped = QRectF(img.width() - shown.bottom(), shown.x(), shown.height(), shown.width());
+        break;
+    default:
+        flipped = shown;
+    }
     // Mirroring flips within the source rect, so pick the rect from the
-    // mirrored side: `center` is in shown (already flipped) coordinates.
+    // mirrored side.
+    QRectF source = flipped;
     if (m_flipH) {
-        source.moveLeft(img.width() - source.right());
+        source.moveLeft(img.width() - flipped.right());
     }
     if (m_flipV) {
-        source.moveTop(img.height() - source.bottom());
+        source.moveTop(img.height() - flipped.bottom());
     }
-    node->setRect(target);
+    // Drawn unrotated around the target's centre, then turned into place.
+    const QPointF c = target.center();
+    const QSizeF drawn = m_rotation % 180 == 90 ? target.size().transposed() : target.size();
+    node->setRect(QRectF(c.x() - drawn.width() / 2, c.y() - drawn.height() / 2, drawn.width(), drawn.height()));
     node->setSourceRect(source);
+    QMatrix4x4 m;
+    m.translate(c.x(), c.y());
+    m.rotate(m_rotation, 0, 0, 1);
+    m.translate(-c.x(), -c.y());
+    root->setMatrix(m);
 
     QSGImageNode::TextureCoordinatesTransformMode mode;
     if (m_flipH) {
@@ -275,5 +326,5 @@ QSGNode *CameraView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         mode |= QSGImageNode::MirrorVertically;
     }
     node->setTextureCoordinatesTransform(mode);
-    return node;
+    return root;
 }

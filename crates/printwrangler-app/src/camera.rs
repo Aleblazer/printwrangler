@@ -1,6 +1,6 @@
 //! One worker thread per camera: probe the candidate URLs best first, then
-//! run the chosen source (GStreamer for H.264 and MJPEG, HTTP polling for
-//! snapshots) and hand RGBA frames to a `FrameSink`. Failures fall back to
+//! run the chosen source (GStreamer for H.264, MJPEG and WebRTC, HTTP
+//! polling for snapshots) and hand RGBA frames to a `FrameSink`. Failures fall back to
 //! probing again after a pause.
 
 use std::sync::Arc;
@@ -61,6 +61,8 @@ const RETRY_SKIPPED_AFTER: Duration = Duration::from_secs(600);
 pub fn spawn(
     id: String,
     candidates: Vec<Candidate>,
+    // The printer is on HTTPS with a certificate the user chose to accept.
+    allow_untrusted: bool,
     frames: FrameSink,
     report: impl Fn(CameraState) + Send + 'static,
 ) -> Worker {
@@ -73,8 +75,10 @@ pub fn spawn(
                 frames,
                 rx,
                 viewport: (0, 0),
+                allow_untrusted,
             };
-            let agent = http_agent();
+            let agent = crate::tls::http_agent(allow_untrusted);
+            let candidates = only_wanted(candidates);
             // Sources that failed before showing a single frame, e.g. H.264
             // with no decoder installed, are passed over for a while so the
             // next candidate gets a turn.
@@ -113,6 +117,7 @@ pub fn spawn(
                 };
                 let outcome = match found.kind {
                     SourceKind::H264 | SourceKind::Mjpeg => cam.run_gst(found, &live),
+                    SourceKind::WebRtc => cam.run_webrtc(&agent, found, &live),
                     SourceKind::Snapshot => cam.run_snapshots(&agent, &found.url, &live),
                 };
                 match outcome {
@@ -140,17 +145,34 @@ pub fn spawn(
     Worker { tx }
 }
 
-pub fn http_agent() -> ureq::Agent {
-    ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(5)))
-            .build(),
-    )
+/// PRINTWRANGLER_SOURCES=webrtc,snapshot (say) keeps only those kinds of
+/// source, for trying one that would otherwise not be picked.
+fn only_wanted(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let Ok(wanted) = std::env::var("PRINTWRANGLER_SOURCES") else {
+        return candidates;
+    };
+    let wanted: Vec<String> = wanted
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    candidates
+        .into_iter()
+        .filter(|c| {
+            let kind = serde_json::to_value(c.kind).ok();
+            wanted
+                .iter()
+                .any(|w| kind.as_ref().and_then(|k| k.as_str()) == Some(w.as_str()))
+        })
+        .collect()
 }
 
 /// Checks the URL answers with the Content-Type its kind needs. Only the
-/// headers are read, so this is cheap for streams too.
+/// headers are read, so this is cheap for streams too. WebRTC can only be
+/// tried, since asking for an offer starts a session.
 pub fn probe(agent: &ureq::Agent, candidate: &Candidate) -> Result<(), String> {
+    if candidate.kind == SourceKind::WebRtc {
+        return Ok(());
+    }
     let response = agent
         .get(&candidate.url)
         .call()
@@ -176,6 +198,7 @@ struct Cam {
     frames: FrameSink,
     rx: Receiver<Control>,
     viewport: (u32, u32),
+    allow_untrusted: bool,
 }
 
 impl Cam {
@@ -252,29 +275,72 @@ impl Cam {
             SourceKind::H264 => "h264parse ! decodebin",
             _ => "multipartdemux single-stream=true ! jpegdec",
         };
-        let description = format!(
-            "souphttpsrc name=src is-live=true do-timestamp=true timeout=10 ! {decode} \
-             ! videoconvertscale name=conv ! capsfilter name=caps \
-             ! appsink name=sink sync=false max-buffers=1 drop=true"
-        );
-        let pipeline = gst::parse::launch(&description)
-            .map_err(|e| e.to_string())?
-            .downcast::<gst::Pipeline>()
-            .map_err(|_| "not a pipeline".to_string())?;
+        let pipeline = launch(&format!(
+            "souphttpsrc name=src is-live=true do-timestamp=true timeout=10 ! {decode} ! {OUTPUT}"
+        ))?;
         let _guard = NullOnDrop(pipeline.clone());
-        let by_name = |n: &str| pipeline.by_name(n).ok_or(format!("no {n} element"));
-        by_name("src")?.set_property("location", &source.url);
-        let caps = by_name("caps")?;
-        let conv = by_name("conv")?;
-        let sink = by_name("sink")?
-            .downcast::<gst_app::AppSink>()
-            .map_err(|_| "sink isn't an appsink".to_string())?;
-        let mut scale = Scale::default();
-        scale.apply(&caps, &conv, self.viewport);
-
+        let src = by_name(&pipeline, "src")?;
+        src.set_property("location", &source.url);
+        if self.allow_untrusted {
+            src.set_property("ssl-strict", false);
+        }
+        let output = self.output(&pipeline)?;
         pipeline
             .set_state(gst::State::Playing)
             .map_err(|e| format!("can't start pipeline: {e}"))?;
+        self.run_pipeline(&pipeline, output, live)
+    }
+
+    fn run_webrtc(&mut self, agent: &ureq::Agent, source: &Candidate, live: &dyn Fn()) -> Outcome {
+        match self.try_run_webrtc(agent, source, live) {
+            Ok(outcome) => outcome,
+            Err(e) => Outcome::Failed(e),
+        }
+    }
+
+    fn try_run_webrtc(
+        &mut self,
+        agent: &ureq::Agent,
+        source: &Candidate,
+        live: &dyn Fn(),
+    ) -> Result<Outcome, String> {
+        let pipeline = launch(OUTPUT)?;
+        let _guard = NullOnDrop(pipeline.clone());
+        let output = self.output(&pipeline)?;
+        let webrtc = crate::webrtc::add_receiver(&pipeline, &output.conv)?;
+        pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|e| format!("can't start pipeline: {e}"))?;
+        crate::webrtc::negotiate(&webrtc, agent, source)?;
+        self.run_pipeline(&pipeline, output, live)
+    }
+
+    /// The pipeline's output elements, with the scale set for the current
+    /// viewport before it starts.
+    fn output(&self, pipeline: &gst::Pipeline) -> Result<Output, String> {
+        let output = Output {
+            caps: by_name(pipeline, "caps")?,
+            conv: by_name(pipeline, "conv")?,
+            sink: by_name(pipeline, "sink")?
+                .downcast::<gst_app::AppSink>()
+                .map_err(|_| "sink isn't an appsink".to_string())?,
+            scale: Scale::default(),
+        };
+        let mut output = output;
+        output
+            .scale
+            .apply(&output.caps, &output.conv, self.viewport);
+        Ok(output)
+    }
+
+    /// Pulls frames from a playing pipeline until told to stop, or it fails
+    /// or stalls.
+    fn run_pipeline(
+        &mut self,
+        pipeline: &gst::Pipeline,
+        mut out: Output,
+        live: &dyn Fn(),
+    ) -> Result<Outcome, String> {
         let bus = pipeline.bus().ok_or("no bus")?;
         let mut last_frame = Instant::now();
         let mut first = true;
@@ -283,8 +349,8 @@ impl Cam {
             if self.drain() {
                 return Ok(Outcome::Stopped);
             }
-            scale.apply(&caps, &conv, self.viewport);
-            if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100))
+            out.scale.apply(&out.caps, &out.conv, self.viewport);
+            if let Some(sample) = out.sink.try_pull_sample(gst::ClockTime::from_mseconds(100))
                 && self.push_sample(&sample)
             {
                 last_frame = Instant::now();
@@ -292,7 +358,7 @@ impl Cam {
                     first = false;
                     live();
                     // The source size is known now, so scaling can start.
-                    scale.apply(&caps, &conv, self.viewport);
+                    out.scale.apply(&out.caps, &out.conv, self.viewport);
                 }
             }
             while let Some(msg) = bus.pop() {
@@ -335,6 +401,28 @@ impl Cam {
         (self.frames)(&self.id, frame.width(), frame.height(), stride as u32, data);
         true
     }
+}
+
+/// Decoded video in, scaled RGBA frames out.
+const OUTPUT: &str = "videoconvertscale name=conv ! capsfilter name=caps \
+                      ! appsink name=sink sync=false max-buffers=1 drop=true";
+
+struct Output {
+    caps: gst::Element,
+    conv: gst::Element,
+    sink: gst_app::AppSink,
+    scale: Scale,
+}
+
+fn launch(description: &str) -> Result<gst::Pipeline, String> {
+    gst::parse::launch(description)
+        .map_err(|e| e.to_string())?
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| "not a pipeline".to_string())
+}
+
+fn by_name(pipeline: &gst::Pipeline, name: &str) -> Result<gst::Element, String> {
+    pipeline.by_name(name).ok_or(format!("no {name} element"))
 }
 
 struct NullOnDrop(gst::Pipeline);

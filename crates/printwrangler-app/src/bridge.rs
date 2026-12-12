@@ -14,6 +14,13 @@ pub mod qobject {
     }
 
     unsafe extern "C++" {
+        include!("notifier.h");
+        /// Thread-safe: shows a desktop notification over D-Bus.
+        #[cxx_name = "printwrangler_notify"]
+        fn notify(title: &str, body: &str, urgent: bool);
+    }
+
+    unsafe extern "C++" {
         include!("frame_hub.h");
         /// Thread-safe: copies the pixels and wakes the GUI thread.
         #[cxx_name = "printwrangler_push_frame"]
@@ -30,6 +37,11 @@ pub mod qobject {
         /// JSON commands, e.g. `{"type": "viewport", "camera": id, "width": w, "height": h}`.
         #[qinvokable]
         fn command(self: &Backend, json: &QString);
+
+        /// A printer's console lines after `seq`, as JSON:
+        /// `{"reset": bool, "generation": n, "lines": [{seq, time, kind, text}]}`.
+        #[qinvokable]
+        fn console_since(self: &Backend, key: &QString, generation: f64, seq: f64) -> QString;
 
         /// Columns of the best-fit grid for `count` tiles of `aspect` (w/h).
         #[qinvokable]
@@ -54,7 +66,8 @@ use std::sync::{Arc, Mutex};
 
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
-use printwrangler_core::config::PrinterConfig;
+use printwrangler_core::config::Config;
+use printwrangler_core::notify::Notice;
 
 use crate::camera::FrameSink;
 use crate::runtime::{self, UiSink};
@@ -67,7 +80,7 @@ pub struct BackendRust {
 
 /// Printers and where they came from, set by `main` and claimed once when QML
 /// creates the Backend.
-pub static PENDING: Mutex<Option<(Vec<PrinterConfig>, runtime::Source)>> = Mutex::new(None);
+pub static PENDING: Mutex<Option<(Config, runtime::Source)>> = Mutex::new(None);
 
 struct QtSink(CxxQtThread<Backend>);
 
@@ -76,6 +89,10 @@ impl UiSink for QtSink {
         let _ = self.0.queue(move |backend: Pin<&mut Backend>| {
             backend.set_state_json(QString::from(json.as_str()));
         });
+    }
+
+    fn notify(&self, notice: &Notice) {
+        qobject::notify(&notice.title, &notice.body, notice.kind.urgent());
     }
 }
 
@@ -87,9 +104,9 @@ pub fn qt_frame_sink() -> FrameSink {
 
 impl cxx_qt::Initialize for Backend {
     fn initialize(self: Pin<&mut Self>) {
-        if let Some((printers, source)) = PENDING.lock().unwrap().take() {
+        if let Some((config, source)) = PENDING.lock().unwrap().take() {
             runtime::start(
-                printers,
+                config,
                 source,
                 qt_frame_sink(),
                 Box::new(QtSink(self.qt_thread())),
@@ -101,6 +118,17 @@ impl cxx_qt::Initialize for Backend {
 impl Backend {
     pub fn command(&self, json: &QString) {
         runtime::dispatch(&json.to_string());
+    }
+
+    pub fn console_since(&self, key: &QString, generation: f64, seq: f64) -> QString {
+        QString::from(
+            runtime::console_since(
+                &key.to_string(),
+                generation.max(0.0) as u64,
+                seq.max(0.0) as u64,
+            )
+            .as_str(),
+        )
     }
 
     pub fn grid_columns(

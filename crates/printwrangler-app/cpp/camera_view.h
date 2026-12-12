@@ -9,8 +9,9 @@
 
 // Shows the latest frame FrameHub has for `camera`, uploaded straight to a GPU
 // texture. Letterboxes by default; `fill` crops to cover the item instead.
+// The picture is flipped, then rotated clockwise by `cameraRotation`.
 // `zoom` magnifies on top of that, and `center` is the point of the picture
-// (0..1, as shown, so after flipping) kept in the middle of the item.
+// (0..1, as shown, so after flipping and rotating) kept in the middle of the item.
 class CameraView : public QQuickItem
 {
     Q_OBJECT
@@ -19,14 +20,17 @@ class CameraView : public QQuickItem
     Q_PROPERTY(bool fill READ fill WRITE setFill NOTIFY fillChanged)
     Q_PROPERTY(bool flipHorizontal READ flipHorizontal WRITE setFlipHorizontal NOTIFY flipChanged)
     Q_PROPERTY(bool flipVertical READ flipVertical WRITE setFlipVertical NOTIFY flipChanged)
+    // Clockwise degrees: 0, 90, 180 or 270.
+    Q_PROPERTY(int cameraRotation READ cameraRotation WRITE setCameraRotation NOTIFY flipChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(QSize frameSize READ frameSize NOTIFY frameSizeChanged)
     Q_PROPERTY(qreal zoom READ zoom WRITE setZoom NOTIFY viewChanged)
     Q_PROPERTY(QPointF center READ center WRITE setCenter NOTIFY viewChanged)
     // Whether part of the picture is outside the item, so dragging can move it.
     Q_PROPERTY(bool canPan READ canPan NOTIFY viewChanged)
-    // Width of the whole picture as drawn, in item pixels (0 before a frame).
-    Q_PROPERTY(qreal shownWidth READ shownWidth NOTIFY viewChanged)
+    // How many item pixels the camera's own width spans as drawn (0 before a
+    // frame): the stream width worth asking for. Rotation-aware.
+    Q_PROPERTY(qreal sourceWidth READ sourceWidth NOTIFY viewChanged)
     // Whether the mouse wheel zooms. Handled here rather than with a QML
     // WheelHandler, which filters by device type and so misses some wheels
     // on Wayland.
@@ -43,6 +47,8 @@ public:
     void setFlipHorizontal(bool flip);
     bool flipVertical() const { return m_flipV; }
     void setFlipVertical(bool flip);
+    int cameraRotation() const { return m_rotation; }
+    void setCameraRotation(int degrees);
     bool hasFrame() const { return !m_image.isNull(); }
     QSize frameSize() const { return m_image.size(); }
     qreal zoom() const { return m_zoom; }
@@ -50,7 +56,7 @@ public:
     QPointF center() const { return m_center; }
     void setCenter(QPointF center);
     bool canPan() const;
-    qreal shownWidth() const { return shownSize(m_zoom).width(); }
+    qreal sourceWidth() const { return m_image.width() * baseScale() * m_zoom; }
     bool interactive() const { return m_interactive; }
     void setInteractive(bool interactive);
 
@@ -77,6 +83,8 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
 
 private:
+    // The frame's size as shown: width and height swap at 90 and 270 degrees.
+    QSizeF pictureSize() const;
     // Picture size at zoom 1: fitted or filled to the item.
     qreal baseScale() const;
     QSizeF shownSize(qreal zoom) const;
@@ -93,6 +101,7 @@ private:
     bool m_fill = false;
     bool m_flipH = false;
     bool m_flipV = false;
+    int m_rotation = 0;
     bool m_textureDirty = false;
     bool m_interactive = false;
     qreal m_zoom = 1.0;

@@ -5,6 +5,8 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::filament::{Slot, color_from_hex};
+
 /// Objects every tile needs. Extruders and the bed are added from
 /// `printer.objects.list`, since toolchangers have several extruders.
 const BASE_OBJECTS: &[&str] = &[
@@ -15,19 +17,34 @@ const BASE_OBJECTS: &[&str] = &[
     "toolhead",
 ];
 
+/// Filament sources subscribed to when present: Happy Hare's MMU gates and
+/// the Snapmaker U1's per-tool filament settings.
+const FILAMENT_OBJECTS: &[&str] = &["mmu", "print_task_config"];
+
 /// What to pass to `printer.objects.subscribe`, given `printer.objects.list`.
 pub fn subscribe_objects(available: &[String]) -> Vec<String> {
     let mut out: Vec<String> = BASE_OBJECTS.iter().map(|s| (*s).to_owned()).collect();
     for name in available {
-        let extruder = name == "extruder"
-            || name
-                .strip_prefix("extruder")
-                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-        if (extruder || name == "heater_bed") && !out.contains(name) {
+        let wanted = tool_index(name).is_some()
+            || name == "heater_bed"
+            || FILAMENT_OBJECTS.contains(&name.as_str());
+        if wanted && !out.contains(name) {
             out.push(name.clone());
         }
     }
     out
+}
+
+/// `extruder` is tool 0, `extruderN` is tool N.
+fn tool_index(name: &str) -> Option<usize> {
+    if name == "extruder" {
+        return Some(0);
+    }
+    let n = name.strip_prefix("extruder")?;
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    n.parse().ok()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -129,7 +146,89 @@ impl PrinterStatus {
             tool: tool.to_owned(),
             nozzle: self.heater(tool),
             bed: self.heater("heater_bed"),
+            slots: self.slots(tool),
         }
+    }
+
+    /// Loaded filaments: an MMU's gates, else the U1's tools.
+    fn slots(&self, tool: &str) -> Vec<Slot> {
+        let strings = |object: &str, field: &str| -> Vec<String> {
+            self.get(object, field)
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|v| v.as_str().unwrap_or("").trim().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let ints = |object: &str, field: &str| -> Vec<i64> {
+            self.get(object, field)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(|v| v.as_i64().unwrap_or(-1)).collect())
+                .unwrap_or_default()
+        };
+
+        // Happy Hare: gate_status is -1 unknown, 0 empty, 1 loaded, 2 loaded from the buffer.
+        let gates = self
+            .get("mmu", "num_gates")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let mmu_on = self.get("mmu", "enabled").and_then(Value::as_bool) != Some(false);
+        if gates > 0 && mmu_on {
+            let material = strings("mmu", "gate_material");
+            let color = strings("mmu", "gate_color");
+            let name = strings("mmu", "gate_filament_name");
+            let status = ints("mmu", "gate_status");
+            let spool = ints("mmu", "gate_spool_id");
+            let active = self.get("mmu", "gate").and_then(Value::as_i64);
+            return (0..gates)
+                .map(|i| Slot {
+                    label: format!("Gate {i}"),
+                    material: material.get(i).cloned().unwrap_or_default(),
+                    color: color.get(i).and_then(|c| color_from_hex(c)),
+                    name: name.get(i).cloned().unwrap_or_default(),
+                    loaded: status.get(i).copied().unwrap_or(-1) != 0,
+                    active: active == Some(i as i64),
+                    spool_id: spool
+                        .get(i)
+                        .copied()
+                        .filter(|&id| id > 0)
+                        .map(|id| id as u64),
+                })
+                .collect();
+        }
+
+        // Snapmaker U1: one entry per tool, colours as RRGGBBAA.
+        let types = strings("print_task_config", "filament_type");
+        if !types.is_empty() {
+            let vendor = strings("print_task_config", "filament_vendor");
+            let color = strings("print_task_config", "filament_color_rgba");
+            let exist: Vec<bool> = self
+                .get("print_task_config", "filament_exist")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(|v| v.as_bool().unwrap_or(true)).collect())
+                .unwrap_or_default();
+            let active = tool_index(tool);
+            return types
+                .iter()
+                .enumerate()
+                .map(|(i, material)| Slot {
+                    label: format!("T{i}"),
+                    material: material.clone(),
+                    color: color.get(i).and_then(|c| color_from_hex(c)),
+                    name: vendor
+                        .get(i)
+                        .filter(|v| !v.is_empty() && v.as_str() != "Generic")
+                        .map(|v| format!("{v} {material}"))
+                        .unwrap_or_default(),
+                    loaded: exist.get(i).copied().unwrap_or(true),
+                    active: active == Some(i),
+                    spool_id: None,
+                })
+                .collect();
+        }
+        Vec::new()
     }
 }
 
@@ -162,6 +261,8 @@ pub struct Summary {
     pub tool: String,
     pub nozzle: Option<Heater>,
     pub bed: Option<Heater>,
+    /// Loaded filaments, when the printer reports them.
+    pub slots: Vec<Slot>,
 }
 
 #[cfg(test)]
@@ -245,6 +346,69 @@ mod tests {
         assert_eq!(s.state, "shutdown");
         assert_eq!(s.message, "MCU 'mcu' shutdown");
         assert_eq!(s.eta, None);
+    }
+
+    #[test]
+    fn subscribes_to_filament_sources() {
+        let list: Vec<String> = ["mmu", "print_task_config", "mmu_encoder mmu_encoder"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let s = subscribe_objects(&list);
+        assert!(s.contains(&"mmu".to_string()));
+        assert!(s.contains(&"print_task_config".to_string()));
+        assert!(!s.contains(&"mmu_encoder mmu_encoder".to_string()));
+    }
+
+    #[test]
+    fn happy_hare_gates() {
+        // Shape of the Voron's real reply on 2026-12-12 (trimmed to 3 gates).
+        let mut st = PrinterStatus::default();
+        st.apply(&json!({
+            "webhooks": {"state": "ready"},
+            "mmu": {"enabled": true, "gate": 1, "tool": 1, "num_gates": 3,
+                "gate_material": ["ABS+MATTE", "ABS", "ABS"],
+                "gate_color": ["0b3d78", "610000", ""],
+                "gate_spool_id": [4, 8, -1],
+                "gate_filament_name": ["Cosmic Ray Blue", "Deep Cherry Red", ""],
+                "gate_status": [1, 2, 0]}
+        }));
+        let slots = st.summary().slots;
+        assert_eq!(slots.len(), 3);
+        assert_eq!(slots[0].label, "Gate 0");
+        assert_eq!(slots[0].color.as_deref(), Some("#0b3d78"));
+        assert_eq!(slots[0].spool_id, Some(4));
+        assert!(slots[1].active && !slots[0].active);
+        assert!(slots[1].loaded && !slots[2].loaded);
+        assert_eq!(slots[2].color, None);
+        assert_eq!(slots[2].spool_id, None);
+
+        // A disabled MMU shows nothing.
+        st.apply(&json!({"mmu": {"enabled": false}}));
+        assert!(st.summary().slots.is_empty());
+    }
+
+    #[test]
+    fn u1_tools() {
+        // Shape of the U1's real print_task_config on 2026-12-12.
+        let mut st = PrinterStatus::default();
+        st.apply(&json!({
+            "webhooks": {"state": "ready"},
+            "toolhead": {"extruder": "extruder2"},
+            "print_task_config": {
+                "filament_vendor": ["Generic", "Generic", "Polymaker", "Generic"],
+                "filament_type": ["PLA", "PLA", "PETG", "PLA"],
+                "filament_color_rgba": ["000000FF", "FFFFFFFF", "2D9E59FF", "E72F1DFF"],
+                "filament_exist": [true, true, true, false]}
+        }));
+        let slots = st.summary().slots;
+        assert_eq!(slots.len(), 4);
+        assert_eq!(slots[0].label, "T0");
+        assert_eq!(slots[1].color.as_deref(), Some("#ffffff"));
+        assert!(slots[2].active);
+        assert_eq!(slots[2].name, "Polymaker PETG");
+        assert_eq!(slots[0].name, ""); // "Generic" says nothing
+        assert!(!slots[3].loaded);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 #include "app_main.h"
 #include "frame_hub.h"
+#include "notifier.h"
 
 #include <QApplication>
 #include <QDir>
@@ -43,12 +44,14 @@ static void setUpGrab(QQmlApplicationEngine &engine)
             window->resize(size[0].toInt(), size[1].toInt());
         });
     }
-    // PRINTWRANGLER_OPEN=settings|add|about|edit:<printer key> opens that page.
+    // PRINTWRANGLER_OPEN=settings|add|about|edit:<key>|console:<key> opens that page.
     const QString open = qEnvironmentVariable("PRINTWRANGLER_OPEN");
     if (!open.isEmpty()) {
         QTimer::singleShot(1500, window, [window, open] {
             if (open == QLatin1String("about")) {
                 QMetaObject::invokeMethod(window, "openAbout");
+            } else if (open.startsWith(QLatin1String("console:"))) {
+                QMetaObject::invokeMethod(window, "openConsole", Q_ARG(QVariant, open.mid(8)));
             } else {
                 const QString key = open == QLatin1String("add") ? QStringLiteral("+")
                                   : open.startsWith(QLatin1String("edit:")) ? open.mid(5)
@@ -84,8 +87,9 @@ int printwrangler_run_app()
     QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("org.printwrangler.PrintWrangler"),
                                                  QIcon(QStringLiteral(":/printwrangler/icon.svg"))));
     pickStyle();
-    // Before QML starts any camera: see FrameHub::instance().
+    // Before QML starts any camera or printer: see FrameHub::instance().
     FrameHub::instance();
+    Notifier::instance();
 
     QQmlApplicationEngine engine;
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/org/printwrangler/app/qml/Main.qml")));

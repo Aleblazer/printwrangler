@@ -21,8 +21,20 @@ Kirigami.ApplicationWindow {
 
     readonly property var appState: appBackend.stateJson ? JSON.parse(appBackend.stateJson)
                                                          : ({ printers: [], discovered: [], configPath: "",
-                                                              persist: true, saveError: "", version: "" })
+                                                              persist: true, saveError: "", version: "",
+                                                              options: {}, toast: { seq: 0 } })
     readonly property var printers: appState.printers
+    readonly property var options: appState.options || ({})
+
+    // Results of print controls and similar, e.g. "Paused Voron".
+    property int toastSeen: 0
+    onAppStateChanged: {
+        const t = appState.toast;
+        if (t && t.seq > toastSeen) {
+            toastSeen = t.seq;
+            showPassiveNotification(t.text, t.error ? "long" : "short");
+        }
+    }
     readonly property bool fullScreen: visibility === Window.FullScreen
 
     // Window size, full screen and per-printer view choices, kept between runs.
@@ -101,6 +113,27 @@ Kirigami.ApplicationWindow {
         pageStack.layers.push(settingsPage, { editKey: editKey || "" });
     }
 
+    // The console panel, for the printer with this key.
+    function openConsole(key) {
+        consoleDrawer.key = key;
+        consoleDrawer.open();
+    }
+
+    // Print controls: cancelling and emergency stops ask first.
+    function control(key, action) {
+        if (action === "cancel" || action === "estop") {
+            confirmDialog.key = key;
+            confirmDialog.action = action;
+            confirmDialog.open();
+        } else {
+            appBackend.command(JSON.stringify({ type: "control", key: key, action: action }));
+        }
+    }
+    function printerName(key) {
+        const p = printers.find(p => p.key === key);
+        return p ? p.name : key;
+    }
+
     function openAbout() {
         while (pageStack.layers.depth > 1) {
             pageStack.layers.pop();
@@ -114,7 +147,7 @@ Kirigami.ApplicationWindow {
         onTriggered: root.openSettings("+")
     }
     readonly property Kirigami.Action settingsAction: Kirigami.Action {
-        text: "Printers…"
+        text: "Settings…"
         icon.name: "configure"
         onTriggered: root.openSettings("")
     }
@@ -150,14 +183,81 @@ Kirigami.ApplicationWindow {
     }
     Shortcut {
         sequence: "Esc"
-        enabled: root.pageStack.layers.depth > 1 || root.fullScreen
+        enabled: consoleDrawer.drawerOpen || root.pageStack.layers.depth > 1 || root.fullScreen
         onActivated: {
-            if (root.pageStack.layers.depth > 1) {
+            if (consoleDrawer.drawerOpen) {
+                consoleDrawer.close();
+            } else if (root.pageStack.layers.depth > 1) {
                 root.pageStack.layers.pop();
             } else {
                 root.showNormal();
             }
         }
+    }
+
+    Kirigami.OverlayDrawer {
+        id: consoleDrawer
+
+        property string key: ""
+        readonly property var printer: root.printers.find(p => p.key === key) || null
+
+        edge: Qt.RightEdge
+        // Beside the cameras rather than over a dimmed window. Non-modal
+        // drawers start open unless told otherwise.
+        modal: false
+        drawerOpen: false
+        handleVisible: false
+        width: Math.min(root.width * 0.9, Math.max(Kirigami.Units.gridUnit * 22, root.width * 0.38))
+        leftPadding: 0
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
+
+        onOpened: {
+            appBackend.command(JSON.stringify({ type: "console", key: key, open: true }));
+            consolePanel.focusInput();
+        }
+        onClosed: appBackend.command(JSON.stringify({ type: "console", key: key, open: false }))
+        onKeyChanged: if (opened) appBackend.command(JSON.stringify({ type: "console", key: key, open: true }))
+
+        contentItem: ConsolePanel {
+            id: consolePanel
+            implicitWidth: consoleDrawer.width
+            printer: consoleDrawer.printer
+            backend: appBackend
+            canSend: root.options.console_commands === true
+            canControl: root.options.print_controls === true
+            onControlRequested: action => root.control(consoleDrawer.key, action)
+            onCloseRequested: consoleDrawer.close()
+        }
+    }
+
+    Kirigami.PromptDialog {
+        id: confirmDialog
+
+        property string key: ""
+        property string action: ""
+
+        title: action === "estop" ? `Emergency stop ${root.printerName(key)}?` : `Cancel the print on ${root.printerName(key)}?`
+        subtitle: action === "estop"
+                  ? "Klipper shuts down at once: heaters and motors turn off and any print is lost. The printer needs a firmware restart afterwards."
+                  : "The print stops and can't be resumed."
+        standardButtons: Kirigami.Dialog.NoButton
+        customFooterActions: [
+            Kirigami.Action {
+                text: confirmDialog.action === "estop" ? "Emergency Stop" : "Cancel Print"
+                icon.name: confirmDialog.action === "estop" ? "dialog-warning" : "process-stop"
+                onTriggered: {
+                    appBackend.command(JSON.stringify({ type: "control", key: confirmDialog.key, action: confirmDialog.action }));
+                    confirmDialog.close();
+                }
+            },
+            Kirigami.Action {
+                text: "Keep Printing"
+                icon.name: "dialog-cancel"
+                onTriggered: confirmDialog.close()
+            }
+        ]
     }
 
     Component {
@@ -263,7 +363,10 @@ Kirigami.ApplicationWindow {
                         backend: appBackend
                         viewMemory: tileMemory
                         appActions: [root.settingsAction, root.fullScreenAction]
+                        options: root.options
                         onEditRequested: root.openSettings(printer.key)
+                        onConsoleRequested: root.openConsole(printer.key)
+                        onControlRequested: action => root.control(printer.key, action)
                     }
                 }
             }

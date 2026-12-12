@@ -15,6 +15,7 @@ depends=(
 optdepends=(
   'gst-plugin-va: hardware H.264 decoding (VA-API)'
   'gst-libav: software H.264 decoding when there is no VA-API'
+  'libnice: WebRTC cameras'
   'qqc2-desktop-style: Plasma look for controls'
 )
 makedepends=('cargo' 'git')

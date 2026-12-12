@@ -5,6 +5,8 @@
 //! streams next to it (paxx12's v4l2-mpp on the Snapmaker U1 serves
 //! `stream.h264` and `stream.mjpg` beside `webrtc`), so we list sibling
 //! candidates and let the app probe them by Content-Type, best first.
+//! WebRTC itself comes after raw H.264, which is cheaper to receive, and
+//! before MJPEG.
 
 use serde::{Deserialize, Serialize};
 
@@ -61,14 +63,28 @@ pub enum SourceKind {
     H264,
     /// multipart/x-mixed-replace JPEG stream.
     Mjpeg,
+    /// WebRTC, negotiated over HTTP as `Candidate::signaling` says.
+    WebRtc,
     /// One still image per request (JPEG or PNG).
     Snapshot,
+}
+
+/// How a WebRTC stream is negotiated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signaling {
+    /// camera-streamer (and v4l2-mpp): POST `{"type":"request"}` for the
+    /// server's offer, then POST the answer with the session id.
+    CameraStreamer,
+    /// go2rtc and MediaMTX (WHEP): POST our SDP offer, get the answer back.
+    OfferAnswer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub kind: SourceKind,
     pub url: String,
+    /// Set for `SourceKind::WebRtc` only.
+    pub signaling: Option<Signaling>,
 }
 
 /// What a probe's Content-Type says the URL serves.
@@ -103,6 +119,12 @@ pub fn resolve_url(url: &str, web_base: &str) -> Option<String> {
     })
 }
 
+/// The query part of a URL, with its `?`, or "".
+fn query(url: &str) -> &str {
+    let url = url.split('#').next().unwrap_or(url);
+    url.find('?').map_or("", |i| &url[i..])
+}
+
 /// The directory part of a URL, with a trailing slash, ignoring any query.
 fn sibling_base(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
@@ -115,11 +137,15 @@ fn sibling_base(url: &str) -> String {
 /// URLs worth probing for this camera, best first. The snapshot is always last.
 pub fn candidates(cam: &Webcam, web_base: &str) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
-    let mut push = |kind, url: Option<String>| {
+    let mut push = |kind, url: Option<String>, signaling| {
         if let Some(url) = url
             && !out.iter().any(|c| c.url == url)
         {
-            out.push(Candidate { kind, url });
+            out.push(Candidate {
+                kind,
+                url,
+                signaling,
+            });
         }
     };
     let stream = resolve_url(&cam.stream_url, web_base);
@@ -128,23 +154,51 @@ pub fn candidates(cam: &Webcam, web_base: &str) -> Vec<Candidate> {
         && let Some(stream) = &stream
     {
         let path = stream.split(['?', '#']).next().unwrap_or(stream);
+        let dir = sibling_base(path);
         if path.trim_end_matches('/').ends_with("/webrtc") {
             let base = sibling_base(path.trim_end_matches('/'));
             // v4l2-mpp (paxx12 U1 firmware)
-            push(SourceKind::H264, Some(format!("{base}stream.h264")));
-            push(SourceKind::Mjpeg, Some(format!("{base}stream.mjpg")));
+            push(SourceKind::H264, Some(format!("{base}stream.h264")), None);
+            push(
+                SourceKind::WebRtc,
+                Some(stream.clone()),
+                Some(Signaling::CameraStreamer),
+            );
+            push(SourceKind::Mjpeg, Some(format!("{base}stream.mjpg")), None);
             // camera-streamer
-            push(SourceKind::Mjpeg, Some(format!("{base}stream")));
+            push(SourceKind::Mjpeg, Some(format!("{base}stream")), None);
+        } else if cam.service == "webrtc-go2rtc" {
+            // e.g. http://host:1984/stream.html?src=cam: the API is beside the page.
+            let q = query(stream);
+            push(
+                SourceKind::WebRtc,
+                Some(format!("{dir}api/webrtc{q}")),
+                Some(Signaling::OfferAnswer),
+            );
+            push(
+                SourceKind::Mjpeg,
+                Some(format!("{dir}api/stream.mjpeg{q}")),
+                None,
+            );
+        } else if cam.service == "webrtc-mediamtx" {
+            // e.g. http://host:8889/cam/: WHEP is at .../cam/whep.
+            let url = if path.ends_with("/whep") {
+                path.to_owned()
+            } else {
+                format!("{}/whep", path.trim_end_matches('/'))
+            };
+            push(SourceKind::WebRtc, Some(url), Some(Signaling::OfferAnswer));
         } else if cam.service.starts_with("mjpegstreamer")
             || cam.service == "uv4l-mjpeg"
             || cam.service.is_empty()
         {
-            push(SourceKind::Mjpeg, Some(stream.clone()));
+            push(SourceKind::Mjpeg, Some(stream.clone()), None);
         }
     }
     push(
         SourceKind::Snapshot,
         resolve_url(&cam.snapshot_url, web_base),
+        None,
     );
     out
 }
@@ -185,6 +239,7 @@ mod tests {
             got,
             vec![
                 (SourceKind::H264, "http://10.10.10.104/webcam/stream.h264"),
+                (SourceKind::WebRtc, "http://10.10.10.104/webcam/webrtc"),
                 (SourceKind::Mjpeg, "http://10.10.10.104/webcam/stream.mjpg"),
                 (SourceKind::Mjpeg, "http://10.10.10.104/webcam/stream"),
                 (
@@ -193,6 +248,52 @@ mod tests {
                 ),
             ]
         );
+        assert_eq!(c[1].signaling, Some(Signaling::CameraStreamer));
+        assert!(
+            c.iter()
+                .filter(|c| c.kind != SourceKind::WebRtc)
+                .all(|c| c.signaling.is_none())
+        );
+    }
+
+    #[test]
+    fn go2rtc_and_mediamtx_get_webrtc() {
+        let c = candidates(
+            &cam(
+                "webrtc-go2rtc",
+                "http://cam.local:1984/stream.html?src=bed",
+                "",
+            ),
+            BASE,
+        );
+        let got: Vec<_> = c
+            .iter()
+            .map(|c| (c.kind, c.url.as_str(), c.signaling))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    SourceKind::WebRtc,
+                    "http://cam.local:1984/api/webrtc?src=bed",
+                    Some(Signaling::OfferAnswer)
+                ),
+                (
+                    SourceKind::Mjpeg,
+                    "http://cam.local:1984/api/stream.mjpeg?src=bed",
+                    None
+                ),
+            ]
+        );
+        for stream in [
+            "http://cam.local:8889/bed/",
+            "http://cam.local:8889/bed",
+            "http://cam.local:8889/bed/whep",
+        ] {
+            let c = candidates(&cam("webrtc-mediamtx", stream, ""), BASE);
+            assert_eq!(c[0].url, "http://cam.local:8889/bed/whep", "{stream}");
+            assert_eq!(c[0].signaling, Some(Signaling::OfferAnswer));
+        }
     }
 
     #[test]
@@ -218,7 +319,8 @@ mod tests {
             c,
             vec![Candidate {
                 kind: SourceKind::Snapshot,
-                url: "http://10.10.10.104/screen/snapshot".into()
+                url: "http://10.10.10.104/screen/snapshot".into(),
+                signaling: None,
             }]
         );
     }

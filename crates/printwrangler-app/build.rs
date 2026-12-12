@@ -9,10 +9,12 @@ fn main() {
         "qml/PrinterTile.qml",
         "qml/SettingsPage.qml",
         "qml/PrinterDialog.qml",
+        "qml/ConsolePanel.qml",
     ]))
     .qt_module("Widgets")
     .qt_module("Quick")
     .qt_module("QuickControls2")
+    .qt_module("DBus")
     .qrc("resources.qrc")
     .include_dir("cpp")
     .cpp_files([
@@ -21,6 +23,8 @@ fn main() {
         "cpp/frame_hub.cpp",
         "cpp/camera_view.h",
         "cpp/camera_view.cpp",
+        "cpp/notifier.h",
+        "cpp/notifier.cpp",
     ])
     .files(["src/bridge.rs"])
     .build();
