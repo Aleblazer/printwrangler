@@ -112,7 +112,8 @@ static pages return 502 when given a query string, so the app never adds one.
     `SettingsPage.qml` and `PrinterDialog.qml`.
 - `packaging/`: desktop entry, AppStream metainfo and `arch/PKGBUILD`.
 
-Debug aids: `PRINTWRANGLER_DEBUG=1` logs stream scaling and skipped sources.
+Debug aids: `PRINTWRANGLER_DEBUG=1` logs stream scaling, skipped sources and
+mouse wheel events.
 `PRINTWRANGLER_OPEN=settings|add|about|edit:<host:port>` opens a page at start.
 `PRINTWRANGLER_GRAB=out.png PRINTWRANGLER_SIZE=WxH` saves the window after
 `PRINTWRANGLER_GRAB_DELAY` ms (default 6000) and quits. Use it with

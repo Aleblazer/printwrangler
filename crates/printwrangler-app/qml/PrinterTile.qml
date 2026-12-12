@@ -170,6 +170,7 @@ Rectangle {
         anchors.fill: parent
         info: tile.mainCamera
         fill: tile.crop
+        interactive: true // the wheel zooms; see CameraView
 
         readonly property bool zoomed: zoom > 1.001
 
@@ -184,7 +185,7 @@ Rectangle {
         }
     }
 
-    // Mouse, touchpad and touch: scroll or pinch zooms around the pointer,
+    // Mouse, touchpad and touch: scroll (in CameraView) or pinch zooms around the pointer,
     // drag pans, double-click resets the zoom (or toggles crop when not zoomed),
     // right-click or long-press opens the menu.
     Item {
@@ -198,13 +199,6 @@ Rectangle {
             acceptedButtons: Qt.LeftButton
             onDoubleTapped: mainFeed.zoomed ? mainFeed.resetView() : tile.toggleCrop()
             onLongPressed: menu.popup()
-        }
-        WheelHandler {
-            target: null
-            onWheel: event => {
-                const steps = (event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x) / 120;
-                mainFeed.zoomAt(Math.pow(1.2, steps), Qt.point(event.x, event.y));
-            }
         }
         DragHandler {
             id: drag

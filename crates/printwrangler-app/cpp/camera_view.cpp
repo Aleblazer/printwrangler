@@ -2,12 +2,15 @@
 
 #include "frame_hub.h"
 
+#include <QPointingDevice>
 #include <QQuickWindow>
+#include <QWheelEvent>
 #include <QSGImageNode>
 #include <QSGTexture>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 CameraView::CameraView(QQuickItem *parent)
     : QQuickItem(parent)
@@ -88,6 +91,44 @@ void CameraView::setZoom(qreal zoom)
 void CameraView::setCenter(QPointF center)
 {
     applyView(m_zoom, center);
+}
+
+void CameraView::setInteractive(bool interactive)
+{
+    if (interactive != m_interactive) {
+        m_interactive = interactive;
+        Q_EMIT interactiveChanged();
+    }
+}
+
+void CameraView::wheelEvent(QWheelEvent *event)
+{
+    static const bool debug = qEnvironmentVariableIsSet("PRINTWRANGLER_DEBUG");
+    if (debug) {
+        const QInputDevice *dev = event->device();
+        std::fprintf(stderr, "printwrangler: wheel on %s: angle %d,%d pixel %d,%d phase %d inverted %d device \"%s\" type %d\n",
+                     qPrintable(m_camera), event->angleDelta().x(), event->angleDelta().y(),
+                     event->pixelDelta().x(), event->pixelDelta().y(), int(event->phase()),
+                     int(event->inverted()), dev ? qPrintable(dev->name()) : "", dev ? int(dev->type()) : -1);
+    }
+    if (!m_interactive || !hasFrame()) {
+        event->ignore();
+        return;
+    }
+    // One notch (120) zooms by 1.2; high-resolution wheels send fractions of
+    // that, and touchpads may send only pixels.
+    const QPoint angle = event->angleDelta();
+    const QPoint pixels = event->pixelDelta();
+    qreal steps = 0;
+    if (!angle.isNull()) {
+        steps = (angle.y() != 0 ? angle.y() : angle.x()) / 120.0;
+    } else if (!pixels.isNull()) {
+        steps = (pixels.y() != 0 ? pixels.y() : pixels.x()) / 50.0;
+    }
+    if (steps != 0) {
+        zoomAt(std::pow(1.2, steps), event->position());
+    }
+    event->accept();
 }
 
 void CameraView::resetView()

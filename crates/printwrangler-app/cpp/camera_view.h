@@ -27,6 +27,10 @@ class CameraView : public QQuickItem
     Q_PROPERTY(bool canPan READ canPan NOTIFY viewChanged)
     // Width of the whole picture as drawn, in item pixels (0 before a frame).
     Q_PROPERTY(qreal shownWidth READ shownWidth NOTIFY viewChanged)
+    // Whether the mouse wheel zooms. Handled here rather than with a QML
+    // WheelHandler, which filters by device type and so misses some wheels
+    // on Wayland.
+    Q_PROPERTY(bool interactive READ interactive WRITE setInteractive NOTIFY interactiveChanged)
 
 public:
     explicit CameraView(QQuickItem *parent = nullptr);
@@ -47,6 +51,8 @@ public:
     void setCenter(QPointF center);
     bool canPan() const;
     qreal shownWidth() const { return shownSize(m_zoom).width(); }
+    bool interactive() const { return m_interactive; }
+    void setInteractive(bool interactive);
 
     static constexpr qreal MaxZoom = 8.0;
 
@@ -63,10 +69,12 @@ Q_SIGNALS:
     void hasFrameChanged();
     void frameSizeChanged();
     void viewChanged();
+    void interactiveChanged();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
+    void wheelEvent(QWheelEvent *event) override;
 
 private:
     // Picture size at zoom 1: fitted or filled to the item.
@@ -86,6 +94,7 @@ private:
     bool m_flipH = false;
     bool m_flipV = false;
     bool m_textureDirty = false;
+    bool m_interactive = false;
     qreal m_zoom = 1.0;
     QPointF m_center{0.5, 0.5};
 };
