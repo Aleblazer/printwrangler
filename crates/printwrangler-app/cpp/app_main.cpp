@@ -1,4 +1,5 @@
 #include "app_main.h"
+#include "frame_hub.h"
 
 #include <QApplication>
 #include <QDir>
@@ -83,6 +84,8 @@ int printwrangler_run_app()
     QApplication::setWindowIcon(QIcon::fromTheme(QStringLiteral("org.printwrangler.PrintWrangler"),
                                                  QIcon(QStringLiteral(":/printwrangler/icon.svg"))));
     pickStyle();
+    // Before QML starts any camera: see FrameHub::instance().
+    FrameHub::instance();
 
     QQmlApplicationEngine engine;
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/org/printwrangler/app/qml/Main.qml")));

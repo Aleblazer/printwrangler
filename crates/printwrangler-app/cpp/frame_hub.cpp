@@ -1,12 +1,24 @@
 #include "frame_hub.h"
 
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QMutexLocker>
+#include <QThread>
 
 FrameHub *FrameHub::instance()
 {
-    static FrameHub hub;
-    return &hub;
+    // frameReady is delivered through the hub's thread's event loop, so the hub
+    // must live on the GUI thread even when a camera thread gets here first;
+    // otherwise no frame after the first is ever shown. printwrangler_run_app
+    // also creates it up front.
+    static FrameHub *hub = [] {
+        auto *h = new FrameHub;
+        if (auto *app = QCoreApplication::instance()) {
+            h->moveToThread(app->thread());
+        }
+        return h;
+    }();
+    return hub;
 }
 
 void FrameHub::push(const QString &camera, QImage image)
