@@ -19,8 +19,9 @@ Rectangle {
 
     signal editRequested
 
-    // Click a thumbnail to make it the main camera; double-click to crop or fit.
-    // Both are remembered by printer key and webcam name.
+    // Click a thumbnail to make it the main camera; double-click to crop or fit;
+    // scroll or pinch to zoom and drag to pan. All of it is remembered by
+    // printer key, and zoom and pan by webcam name too.
     // Bindings on the remembered state, so they also pick it up once it loads.
     readonly property string key: printer ? printer.key : ""
     readonly property var saved: viewMemory && key !== "" ? viewMemory.get(key) : ({})
@@ -31,6 +32,31 @@ Rectangle {
     }
     function toggleCrop() {
         viewMemory.set(key, "crop", !crop);
+    }
+    // Zoom and pan per camera: {name: {zoom, x, y}}.
+    readonly property var savedViews: saved.views || ({})
+    function restoreView() {
+        const v = mainCamera ? savedViews[mainCamera.name] : undefined;
+        mainFeed.zoom = v ? v.zoom : 1;
+        mainFeed.center = v ? Qt.point(v.x, v.y) : Qt.point(0.5, 0.5);
+    }
+    function saveView() {
+        if (!mainCamera || !mainFeed.hasFrame) {
+            return; // the view is only clamped once a frame's shape is known
+        }
+        const views = Object.assign({}, savedViews);
+        if (mainFeed.zoom > 1) {
+            views[mainCamera.name] = {
+                zoom: Math.round(mainFeed.zoom * 1000) / 1000,
+                x: Math.round(mainFeed.center.x * 10000) / 10000,
+                y: Math.round(mainFeed.center.y * 10000) / 10000
+            };
+        } else if (views[mainCamera.name] !== undefined) {
+            delete views[mainCamera.name];
+        } else {
+            return;
+        }
+        viewMemory.set(key, "views", views);
     }
 
     readonly property var status: printer ? printer.status : null
@@ -113,16 +139,21 @@ Rectangle {
         flipHorizontal: info ? info.flipH : false
         flipVertical: info ? info.flipV : false
 
+        // Reports the whole picture's size as drawn, so a cropped or zoomed
+        // view asks for more pixels (never more than the camera sends).
         function report() {
             if (camera !== "") {
+                const w = shownWidth > 0 ? shownWidth : width;
+                const h = frameSize.width > 0 ? w * frameSize.height / frameSize.width : height;
                 tile.backend.command(JSON.stringify({
                     type: "viewport",
                     camera: camera,
-                    width: Math.round(width * Screen.devicePixelRatio),
-                    height: Math.round(height * Screen.devicePixelRatio)
+                    width: Math.round(w * Screen.devicePixelRatio),
+                    height: Math.round(h * Screen.devicePixelRatio)
                 }));
             }
         }
+        onShownWidthChanged: reportTimer.restart()
         onWidthChanged: reportTimer.restart()
         onHeightChanged: reportTimer.restart()
         onCameraChanged: reportTimer.restart()
@@ -139,22 +170,58 @@ Rectangle {
         anchors.fill: parent
         info: tile.mainCamera
         fill: tile.crop
+
+        readonly property bool zoomed: zoom > 1.001
+
+        onCameraChanged: tile.restoreView()
+        Component.onCompleted: tile.restoreView()
+        onViewChanged: saveViewTimer.restart()
+
+        Timer {
+            id: saveViewTimer
+            interval: 600
+            onTriggered: tile.saveView()
+        }
     }
 
-    MouseArea {
+    // Mouse, touchpad and touch: scroll or pinch zooms around the pointer,
+    // drag pans, double-click resets the zoom (or toggles crop when not zoomed),
+    // right-click or long-press opens the menu.
+    Item {
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        onDoubleClicked: mouse => {
-            if (mouse.button === Qt.LeftButton) {
-                tile.toggleCrop();
+
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: menu.popup()
+        }
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            onDoubleTapped: mainFeed.zoomed ? mainFeed.resetView() : tile.toggleCrop()
+            onLongPressed: menu.popup()
+        }
+        WheelHandler {
+            target: null
+            onWheel: event => {
+                const steps = (event.angleDelta.y !== 0 ? event.angleDelta.y : event.angleDelta.x) / 120;
+                mainFeed.zoomAt(Math.pow(1.2, steps), Qt.point(event.x, event.y));
             }
         }
-        onClicked: mouse => {
-            if (mouse.button === Qt.RightButton) {
-                menu.popup();
-            }
+        DragHandler {
+            id: drag
+            target: null
+            enabled: mainFeed.canPan
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+            cursorShape: Qt.ClosedHandCursor
+            onTranslationChanged: delta => mainFeed.panBy(Qt.point(delta.x, delta.y))
         }
-        onPressAndHold: menu.popup()
+        PinchHandler {
+            target: null
+            onScaleChanged: delta => mainFeed.zoomAt(delta, centroid.position)
+            onTranslationChanged: delta => mainFeed.panBy(Qt.point(delta.x, delta.y))
+        }
+        HoverHandler {
+            cursorShape: mainFeed.canPan ? Qt.OpenHandCursor : Qt.ArrowCursor
+        }
     }
 
     QQC2.Menu {
@@ -166,6 +233,12 @@ Rectangle {
             checked: tile.crop
             enabled: tile.mainCamera !== null
             onTriggered: tile.toggleCrop()
+        }
+        QQC2.MenuItem {
+            text: "Reset Zoom"
+            icon.name: "zoom-original"
+            enabled: mainFeed.zoomed
+            onTriggered: mainFeed.resetView()
         }
         QQC2.Menu {
             id: cameraMenu

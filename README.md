@@ -56,13 +56,17 @@ controls:
 
 - **Right-click a tile** (or long-press it) for crop, camera choice, the
   printer's web interface and editing.
-- **Double-click a tile** to switch between fit and crop.
+- **Scroll** (or pinch) over a camera to zoom in on that point, up to 8×.
+  **Drag** to move around a zoomed or cropped picture. While zoomed, the
+  stream is fetched at a higher resolution, up to the camera's own.
+- **Double-click a tile** to reset its zoom, or, when not zoomed, to switch
+  between fit and crop.
 - **Click a thumbnail** to make it the main camera.
 - **F11** toggles full screen. **Esc** leaves full screen or closes a page.
   **Ctrl+Q** quits.
 
-Window size, full screen, and each printer's camera and crop choice are
-remembered in `~/.local/state/printwrangler/view.ini`.
+Window size, full screen, and each printer's camera, crop and per-camera
+zoom are remembered in `~/.local/state/printwrangler/view.ini`.
 
 ## Cameras
 

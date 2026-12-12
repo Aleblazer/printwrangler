@@ -6,6 +6,9 @@
 #include <QSGImageNode>
 #include <QSGTexture>
 
+#include <algorithm>
+#include <cmath>
+
 CameraView::CameraView(QQuickItem *parent)
     : QQuickItem(parent)
 {
@@ -28,6 +31,8 @@ void CameraView::setFill(bool fill)
     if (fill != m_fill) {
         m_fill = fill;
         Q_EMIT fillChanged();
+        applyView(m_zoom, m_center);
+        Q_EMIT viewChanged(); // canPan and shownWidth follow fill
         update();
     }
 }
@@ -68,8 +73,121 @@ void CameraView::takeFrame(QImage image)
     }
     if (oldSize != m_image.size()) {
         Q_EMIT frameSizeChanged();
+        // Only the aspect ratio matters, but a first frame makes the view known.
+        applyView(m_zoom, m_center);
+        Q_EMIT viewChanged();
     }
     update();
+}
+
+void CameraView::setZoom(qreal zoom)
+{
+    applyView(zoom, m_center);
+}
+
+void CameraView::setCenter(QPointF center)
+{
+    applyView(m_zoom, center);
+}
+
+void CameraView::resetView()
+{
+    applyView(1.0, QPointF(0.5, 0.5));
+}
+
+qreal CameraView::baseScale() const
+{
+    if (m_image.isNull() || width() <= 0 || height() <= 0) {
+        return 0;
+    }
+    const qreal sx = width() / m_image.width();
+    const qreal sy = height() / m_image.height();
+    return m_fill ? qMax(sx, sy) : qMin(sx, sy);
+}
+
+QSizeF CameraView::shownSize(qreal zoom) const
+{
+    return QSizeF(m_image.size()) * (baseScale() * zoom);
+}
+
+QPointF CameraView::origin() const
+{
+    const QSizeF shown = shownSize(m_zoom);
+    return QPointF(width() / 2 - m_center.x() * shown.width(),
+                   height() / 2 - m_center.y() * shown.height());
+}
+
+bool CameraView::canPan() const
+{
+    const QSizeF shown = shownSize(m_zoom);
+    return shown.width() > width() + 0.5 || shown.height() > height() + 0.5;
+}
+
+QPointF CameraView::clamped(QPointF center, qreal zoom) const
+{
+    const QSizeF shown = shownSize(zoom);
+    auto axis = [](qreal c, qreal shown, qreal box) {
+        if (shown <= box) {
+            return 0.5;
+        }
+        const qreal half = box / 2 / shown;
+        return std::clamp(c, half, 1 - half);
+    };
+    if (shown.isEmpty()) {
+        // Not known yet: keep what was asked for, to clamp once a frame arrives.
+        return QPointF(std::clamp(center.x(), 0.0, 1.0), std::clamp(center.y(), 0.0, 1.0));
+    }
+    return QPointF(axis(center.x(), shown.width(), width()), axis(center.y(), shown.height(), height()));
+}
+
+void CameraView::applyView(qreal zoom, QPointF center)
+{
+    if (!std::isfinite(zoom) || !std::isfinite(center.x()) || !std::isfinite(center.y())) {
+        return;
+    }
+    zoom = std::clamp(zoom, 1.0, MaxZoom);
+    center = clamped(center, zoom);
+    if (zoom != m_zoom || center != m_center) {
+        m_zoom = zoom;
+        m_center = center;
+        Q_EMIT viewChanged();
+        update();
+    }
+}
+
+void CameraView::zoomAt(qreal factor, QPointF at)
+{
+    const QSizeF before = shownSize(m_zoom);
+    if (before.isEmpty() || factor <= 0) {
+        return;
+    }
+    const QPointF o = origin();
+    const QPointF p((at.x() - o.x()) / before.width(), (at.y() - o.y()) / before.height());
+    const qreal zoom = std::clamp(m_zoom * factor, 1.0, MaxZoom);
+    const QSizeF after = before * (zoom / m_zoom);
+    // Where the picture's top-left must go for p to stay under `at`.
+    const QPointF newOrigin(at.x() - p.x() * after.width(), at.y() - p.y() * after.height());
+    applyView(zoom, QPointF((width() / 2 - newOrigin.x()) / after.width(),
+                            (height() / 2 - newOrigin.y()) / after.height()));
+}
+
+void CameraView::panBy(QPointF delta)
+{
+    const QSizeF shown = shownSize(m_zoom);
+    if (shown.isEmpty()) {
+        return;
+    }
+    applyView(m_zoom, QPointF(m_center.x() - delta.x() / shown.width(),
+                              m_center.y() - delta.y() / shown.height()));
+}
+
+void CameraView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
+{
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    if (newGeometry.size() != oldGeometry.size()) {
+        applyView(m_zoom, m_center);
+        Q_EMIT viewChanged(); // shownWidth follows the item size
+    }
 }
 
 QSGNode *CameraView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
@@ -91,19 +209,19 @@ QSGNode *CameraView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     }
 
     const QSizeF img = m_image.size();
-    const QRectF box = boundingRect();
-    const qreal scale = m_fill ? qMax(box.width() / img.width(), box.height() / img.height())
-                               : qMin(box.width() / img.width(), box.height() / img.height());
-    const QSizeF shown = img * scale;
-    QRectF target(box.center().x() - shown.width() / 2, box.center().y() - shown.height() / 2,
-                  shown.width(), shown.height());
-    QRectF source(QPointF(0, 0), img);
-    if (m_fill) {
-        // Crop the source rather than drawing outside the item.
-        const QRectF visible = target.intersected(box);
-        source = QRectF((visible.x() - target.x()) / scale, (visible.y() - target.y()) / scale,
-                        visible.width() / scale, visible.height() / scale);
-        target = visible;
+    const qreal scale = baseScale() * m_zoom;
+    const QRectF whole(origin(), img * scale);
+    // Crop the source rather than drawing outside the item.
+    const QRectF target = whole.intersected(boundingRect());
+    QRectF source((target.x() - whole.x()) / scale, (target.y() - whole.y()) / scale,
+                  target.width() / scale, target.height() / scale);
+    // Mirroring flips within the source rect, so pick the rect from the
+    // mirrored side: `center` is in shown (already flipped) coordinates.
+    if (m_flipH) {
+        source.moveLeft(img.width() - source.right());
+    }
+    if (m_flipV) {
+        source.moveTop(img.height() - source.bottom());
     }
     node->setRect(target);
     node->setSourceRect(source);
