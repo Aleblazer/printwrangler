@@ -1,4 +1,4 @@
-# PrintWall
+# PrintWrangler
 
 A lightweight Linux app for watching several Klipper printers at once: their
 camera feeds, with print progress over each one. It works through Moonraker, so
@@ -13,16 +13,35 @@ drops detail as it shrinks: full status, then one line, then a name and a bar.
 Built with Rust, CXX-Qt and QML (with Kirigami). It runs natively on Wayland
 under KDE Plasma, Niri, Hyprland and others.
 
-## Running
+## Installing
+
+On Arch or CachyOS, build and install a package from this checkout's latest
+commit:
 
 ```sh
-cargo run --release -- 10.10.10.104 voron.local     # printers on the command line
-cargo run --release                                 # printers from the config file
-cargo run --release -- --probe 10.10.10.104         # no window: print state and frame rates
+cd packaging/arch && makepkg -si
 ```
 
-On first run without hosts, a commented example config is written to
-`$XDG_CONFIG_HOME/printwall/config.toml`:
+This installs `printwrangler`, its desktop entry, icon and AppStream metadata.
+For hardware H.264 decoding, also install `gst-plugin-va`. Without it,
+`gst-libav` decodes in software. With neither, PrintWrangler falls back to
+MJPEG or snapshots.
+
+## Using it
+
+Start it from your app launcher, or from a terminal:
+
+```sh
+printwrangler                              # printers from settings
+printwrangler 10.10.10.104 voron.local     # just these printers, for this session
+printwrangler --discover                   # list printers found on the network
+printwrangler --probe 10.10.10.104         # no window: print state and frame rates
+```
+
+Add printers in **Printers…** (Ctrl+,). Printers that announce themselves on
+the network (Moonraker with zeroconf, Snapmaker) are listed there, ready to add.
+Changes apply at once and are saved to `~/.config/printwrangler/config.toml`.
+You can also edit that file by hand:
 
 ```toml
 [[printer]]
@@ -32,8 +51,18 @@ host = "10.10.10.104"        # a port here is Moonraker's (default 7125)
 # hidden_cameras = ["gui"]   # Moonraker webcam names to leave out
 ```
 
-F11 toggles full screen. Double-click a tile to switch between fit and crop.
-Click a thumbnail to make it the tile's main camera.
+The toolbar appears when you move the pointer and hides when it rests. Other
+controls:
+
+- **Right-click a tile** (or long-press it) for crop, camera choice, the
+  printer's web interface and editing.
+- **Double-click a tile** to switch between fit and crop.
+- **Click a thumbnail** to make it the main camera.
+- **F11** toggles full screen. **Esc** leaves full screen or closes a page.
+  **Ctrl+Q** quits.
+
+Window size, full screen, and each printer's camera and crop choice are
+remembered in `~/.local/state/printwrangler/view.ini`.
 
 ## Cameras
 
@@ -46,6 +75,8 @@ Content-Type matches:
 2. **MJPEG** (`multipart/x-mixed-replace`), also decoded by GStreamer.
 3. **Snapshots** (JPEG or PNG), polled once a second.
 
+A source that fails before showing any frame (for example H.264 with no
+decoder installed) is skipped for ten minutes, so the next one gets a turn.
 Moonraker often advertises a WebRTC URL that a native client can't use
 directly. When the stream URL ends in `/webrtc`, the app tries the sibling
 `stream.h264`, `stream.mjpg` and `stream` URLs first. Streams are scaled down
@@ -56,26 +87,31 @@ to the size they're shown at before they reach the GPU.
 The U1's v4l2-mpp camera service is registered as `webrtc-camerastreamer` at
 `/webcam/webrtc`. The same service also serves `/webcam/stream.h264` (1080p,
 High profile, about 2 Mbit/s) and `/webcam/stream.mjpg` (about 50 Mbit/s at
-full rate). PrintWall uses the H.264 stream. The U1's `gui` camera, a mirror of
+full rate). PrintWrangler uses the H.264 stream. The U1's `gui` camera, a mirror of
 the touchscreen, appears as a thumbnail through its PNG snapshot. Note that its
 static pages return 502 when given a query string, so the app never adds one.
 
 ## Layout
 
-- `crates/printwall-core`: pure logic with unit tests. Covers config, Moonraker
+- `crates/printwrangler-core`: pure logic with unit tests. Covers config, Moonraker
   status merging and ETA, camera source candidates, and the best-fit grid.
-- `crates/printwall-app`: the app.
+- `crates/printwrangler-app`: the app.
   - `moonraker.rs`: one WebSocket thread per printer, with reconnect.
+  - `discover.rs`: mDNS browsing for `_moonraker._tcp` and `_snapmaker._tcp`.
   - `camera.rs`: one worker per camera (probe, then GStreamer or snapshots).
-  - `runtime.rs`: owns the state and publishes JSON to QML.
+  - `runtime.rs`: owns the state, applies settings changes live and saves
+    them, and publishes JSON to QML.
   - `bridge.rs`: the CXX-Qt `Backend` QObject.
   - `cpp/`: `FrameHub` (the latest frame per camera, safe to push from any
     thread) and `CameraView`, a `QQuickItem` that uploads frames as textures.
-  - `qml/`: `Main.qml` (the wall) and `PrinterTile.qml`.
+  - `qml/`: `Main.qml` (the wall, toolbar, About), `PrinterTile.qml`,
+    `SettingsPage.qml` and `PrinterDialog.qml`.
+- `packaging/`: desktop entry, AppStream metainfo and `arch/PKGBUILD`.
 
-Debug aids: `PRINTWALL_DEBUG=1` logs stream scaling.
-`PRINTWALL_GRAB=out.png PRINTWALL_SIZE=WxH` saves the window after
-`PRINTWALL_GRAB_DELAY` ms (default 6000) and quits. Use it with
+Debug aids: `PRINTWRANGLER_DEBUG=1` logs stream scaling and skipped sources.
+`PRINTWRANGLER_OPEN=settings|add|about|edit:<host:port>` opens a page at start.
+`PRINTWRANGLER_GRAB=out.png PRINTWRANGLER_SIZE=WxH` saves the window after
+`PRINTWRANGLER_GRAB_DELAY` ms (default 6000) and quits. Use it with
 `QT_QPA_PLATFORM=offscreen` to check layouts at different window shapes.
 
 ## Not done yet
@@ -84,5 +120,5 @@ Debug aids: `PRINTWALL_DEBUG=1` logs stream scaling.
 - HTTPS and Moonraker API keys (LAN plain HTTP only for now).
 - Camera rotation from Moonraker's settings. Flips are applied.
 - Slicer-based ETA and thumbnails; the ETA is file-progress based.
-- Dropping to snapshots for small or hidden tiles; a settings UI; desktop file
-  and packaging.
+- Dropping to snapshots for small or hidden tiles.
+- A homepage URL in the metainfo, once the project is published.

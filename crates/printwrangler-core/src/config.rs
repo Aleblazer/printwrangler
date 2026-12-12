@@ -1,4 +1,4 @@
-//! The printer list, read from `$XDG_CONFIG_HOME/printwall/config.toml`.
+//! The printer list, read from `$XDG_CONFIG_HOME/printwrangler/config.toml`.
 
 use std::path::PathBuf;
 
@@ -122,10 +122,11 @@ pub fn default_path() -> PathBuf {
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
         });
-    base.join("printwall").join("config.toml")
+    base.join("printwrangler").join("config.toml")
 }
 
-pub const EXAMPLE: &str = r#"# PrintWall printers. One [[printer]] block per printer.
+pub const EXAMPLE: &str = r#"# PrintWrangler printers. One [[printer]] block per printer, or add them
+# from the settings page.
 #
 # [[printer]]
 # name = "Voron"                 # optional, defaults to the host
@@ -136,6 +137,59 @@ pub const EXAMPLE: &str = r#"# PrintWall printers. One [[printer]] block per pri
 
 pub fn parse(text: &str) -> Result<Config, String> {
     toml::from_str(text).map_err(|e| e.to_string())
+}
+
+impl PrinterConfig {
+    /// Identifies the printer across restarts, e.g. for remembered view settings.
+    pub fn key(&self) -> String {
+        let e = self.endpoint();
+        format!("{}:{}", e.host, e.moonraker_port)
+    }
+}
+
+/// Trims what the settings page sent, drops empty optional values, and
+/// rejects missing hosts and printers listed twice.
+pub fn validate(printers: Vec<PrinterConfig>) -> Result<Vec<PrinterConfig>, String> {
+    let mut out: Vec<PrinterConfig> = Vec::with_capacity(printers.len());
+    for mut p in printers {
+        p.host = p.host.trim().to_owned();
+        if p.host.is_empty() {
+            return Err("Every printer needs a host".into());
+        }
+        p.name = p
+            .name
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty());
+        p.moonraker_port = p.moonraker_port.filter(|&port| port != 0);
+        p.web_port = p.web_port.filter(|&port| port != 0);
+        p.hidden_cameras.retain(|c| !c.trim().is_empty());
+        p.hidden_cameras.sort();
+        p.hidden_cameras.dedup();
+        if out.iter().any(|o| o.key() == p.key()) {
+            return Err(format!("{} is listed twice", p.key()));
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+const HEADER: &str = "\
+# PrintWrangler printers. PrintWrangler rewrites this file when you change
+# printers in its settings, so comments added here are not kept.
+";
+
+pub fn to_toml(config: &Config) -> String {
+    let body = toml::to_string_pretty(config).unwrap_or_default();
+    format!("{HEADER}\n{body}")
+}
+
+/// Writes the config atomically (temporary file, then rename).
+pub fn save(path: &std::path::Path, config: &Config) -> Result<(), String> {
+    let dir = path.parent().ok_or("config path has no folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, to_toml(config)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -187,5 +241,52 @@ mod tests {
         assert_eq!(c.printers[0].display_name(), "U1");
         assert_eq!(c.printers[1].display_name(), "voron.local");
         assert_eq!(parse(EXAMPLE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn validate_trims_and_rejects() {
+        let mut a = PrinterConfig::from_host("  u1.local ");
+        a.name = Some("  ".into());
+        a.moonraker_port = Some(0);
+        a.hidden_cameras = vec!["gui".into(), "".into(), "gui".into()];
+        let v = validate(vec![a]).unwrap();
+        assert_eq!(v[0].host, "u1.local");
+        assert_eq!(v[0].name, None);
+        assert_eq!(v[0].moonraker_port, None);
+        assert_eq!(v[0].hidden_cameras, vec!["gui".to_string()]);
+
+        assert!(validate(vec![PrinterConfig::from_host(" ")]).is_err());
+        // Same Moonraker endpoint written two ways.
+        let dup = vec![
+            PrinterConfig::from_host("u1.local"),
+            PrinterConfig::from_host("http://u1.local:7125"),
+        ];
+        assert_eq!(validate(dup).unwrap_err(), "u1.local:7125 is listed twice");
+    }
+
+    #[test]
+    fn saves_and_reads_back() {
+        let mut p = PrinterConfig::from_host("10.10.10.104");
+        p.name = Some("U1".into());
+        p.hidden_cameras = vec!["gui".into()];
+        let config = Config {
+            printers: vec![p, PrinterConfig::from_host("voron.local:7126")],
+        };
+        let text = to_toml(&config);
+        assert!(text.starts_with("# PrintWrangler printers."));
+        assert_eq!(parse(&text).unwrap(), config);
+        assert_eq!(
+            parse(&to_toml(&Config::default())).unwrap(),
+            Config::default()
+        );
+
+        let dir = std::env::temp_dir().join(format!("printwrangler-test-{}", std::process::id()));
+        let path = dir.join("sub").join("config.toml");
+        save(&path, &config).unwrap();
+        assert_eq!(
+            parse(&std::fs::read_to_string(&path).unwrap()).unwrap(),
+            config
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

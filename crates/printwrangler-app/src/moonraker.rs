@@ -3,13 +3,15 @@
 
 use std::collections::HashMap;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use printwall_core::camera::Webcam;
-use printwall_core::config::Endpoint;
-use printwall_core::status::subscribe_objects;
+use printwrangler_core::camera::Webcam;
+use printwrangler_core::config::Endpoint;
+use printwrangler_core::status::subscribe_objects;
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
@@ -28,19 +30,21 @@ pub enum Update {
     },
 }
 
-pub fn spawn(index: usize, endpoint: Endpoint, events: Sender<Event>) {
+/// Runs until `stop` is set or the runtime goes away.
+pub fn spawn(id: u64, endpoint: Endpoint, events: Sender<Event>, stop: Arc<AtomicBool>) {
     let _ = thread::Builder::new()
-        .name(format!("moonraker-{index}"))
+        .name(format!("moonraker-{id}"))
         .spawn(move || {
-            let send = |u| events.send(Event::Printer(index, u)).is_ok();
+            let send =
+                |u| !stop.load(Ordering::Relaxed) && events.send(Event::Printer(id, u)).is_ok();
             let mut backoff = Duration::from_secs(1);
             loop {
                 if !send(Update::Connecting) {
                     return;
                 }
                 let started = Instant::now();
-                match session(&endpoint, &send) {
-                    Ok(()) => return, // the runtime is gone
+                match session(&endpoint, &send, &stop) {
+                    Ok(()) => return,
                     Err(e) => {
                         if !send(Update::Offline(e)) {
                             return;
@@ -50,7 +54,14 @@ pub fn spawn(index: usize, endpoint: Endpoint, events: Sender<Event>) {
                 if started.elapsed() > Duration::from_secs(30) {
                     backoff = Duration::from_secs(1);
                 }
-                thread::sleep(backoff);
+                // Sleep in steps so a removed printer's thread ends promptly.
+                let until = Instant::now() + backoff;
+                while Instant::now() < until {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
                 backoff = (backoff * 2).min(Duration::from_secs(15));
             }
         });
@@ -85,8 +96,13 @@ impl Rpc {
     }
 }
 
-/// Runs until the connection fails (`Err`) or the runtime goes away (`Ok`).
-fn session(endpoint: &Endpoint, send: &dyn Fn(Update) -> bool) -> Result<(), String> {
+/// Runs until the connection fails (`Err`), or until stopped or the runtime
+/// goes away (`Ok`).
+fn session(
+    endpoint: &Endpoint,
+    send: &dyn Fn(Update) -> bool,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     let addr = (endpoint.host.as_str(), endpoint.moonraker_port)
         .to_socket_addrs()
         .map_err(|e| format!("can't resolve {}: {e}", endpoint.host))?
@@ -116,6 +132,11 @@ fn session(endpoint: &Endpoint, send: &dyn Fn(Update) -> bool) -> Result<(), Str
     let mut poll_info: Option<Instant> = None;
 
     loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = ws.close(None);
+            let _ = ws.flush();
+            return Ok(());
+        }
         match ws.read() {
             Ok(Message::Text(text)) => {
                 let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else {

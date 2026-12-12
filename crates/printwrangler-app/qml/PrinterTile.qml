@@ -3,7 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
-import org.printwall.app
+import org.printwrangler.app
 
 // One printer: its main camera filling the tile, other cameras as thumbnails,
 // and a status overlay that sheds detail as the tile gets smaller.
@@ -12,16 +12,32 @@ Rectangle {
 
     property var printer
     property var backend
+    // Remembers crop and camera choices per printer (see Main.qml).
+    property var viewMemory
+    // Window-wide actions offered at the end of the context menu.
+    property list<QtObject> appActions
 
-    // Tap a thumbnail to make it the main camera; double-click to crop or fit.
-    property string selectedCamera: ""
-    property bool crop: false
+    signal editRequested
+
+    // Click a thumbnail to make it the main camera; double-click to crop or fit.
+    // Both are remembered by printer key and webcam name.
+    // Bindings on the remembered state, so they also pick it up once it loads.
+    readonly property string key: printer ? printer.key : ""
+    readonly property var saved: viewMemory && key !== "" ? viewMemory.get(key) : ({})
+    readonly property string selectedCamera: saved.camera || ""
+    readonly property bool crop: saved.crop || false
+    function selectCamera(name) {
+        viewMemory.set(key, "camera", name);
+    }
+    function toggleCrop() {
+        viewMemory.set(key, "crop", !crop);
+    }
 
     readonly property var status: printer ? printer.status : null
     readonly property var cameras: printer ? printer.cameras : []
     readonly property var mainCamera: {
         for (const c of cameras) {
-            if (c.id === selectedCamera) {
+            if (c.name === selectedCamera) {
                 return c;
             }
         }
@@ -127,7 +143,69 @@ Rectangle {
 
     MouseArea {
         anchors.fill: parent
-        onDoubleClicked: tile.crop = !tile.crop
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onDoubleClicked: mouse => {
+            if (mouse.button === Qt.LeftButton) {
+                tile.toggleCrop();
+            }
+        }
+        onClicked: mouse => {
+            if (mouse.button === Qt.RightButton) {
+                menu.popup();
+            }
+        }
+        onPressAndHold: menu.popup()
+    }
+
+    QQC2.Menu {
+        id: menu
+
+        QQC2.MenuItem {
+            text: "Crop to Fill"
+            checkable: true
+            checked: tile.crop
+            enabled: tile.mainCamera !== null
+            onTriggered: tile.toggleCrop()
+        }
+        QQC2.Menu {
+            id: cameraMenu
+            title: "Camera"
+            enabled: tile.cameras.length > 1
+
+            Instantiator {
+                model: tile.cameras.length
+                delegate: QQC2.MenuItem {
+                    required property int index
+                    readonly property var info: tile.cameras[index]
+                    text: info ? info.name : ""
+                    checkable: true
+                    checked: tile.mainCamera !== null && info !== undefined && tile.mainCamera.name === info.name
+                    onTriggered: tile.selectCamera(info.name)
+                }
+                onObjectAdded: (index, object) => cameraMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => cameraMenu.removeItem(object)
+            }
+        }
+        QQC2.MenuItem {
+            text: "Open Web Interface"
+            icon.name: "internet-services"
+            onTriggered: Qt.openUrlExternally(tile.printer.webUrl)
+        }
+        QQC2.MenuItem {
+            text: "Edit Printer…"
+            icon.name: "document-edit"
+            onTriggered: tile.editRequested()
+        }
+        QQC2.MenuSeparator {}
+        Instantiator {
+            model: tile.appActions
+            delegate: QQC2.MenuItem {
+                required property var modelData
+                action: modelData
+            }
+            onObjectAdded: (index, object) => menu.addItem(object)
+            onObjectRemoved: (index, object) => menu.removeItem(object)
+        }
     }
 
     // Centred in the space above the status overlay.
@@ -192,7 +270,7 @@ Rectangle {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: tile.selectedCamera = thumb.info.id
+                    onClicked: tile.selectCamera(thumb.info.name)
                 }
 
                 QQC2.ToolTip.visible: hover.hovered

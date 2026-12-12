@@ -13,7 +13,7 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 use gstreamer_video::prelude::*;
-use printwall_core::camera::{Candidate, SourceKind, classify_content_type};
+use printwrangler_core::camera::{Candidate, SourceKind, classify_content_type};
 
 /// (camera id, width, height, stride, RGBA bytes)
 pub type FrameSink = Arc<dyn Fn(&str, u32, u32, u32, &[u8]) + Send + Sync>;
@@ -56,6 +56,7 @@ const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(1);
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(3);
 const RETRY_WITHOUT_SOURCE: Duration = Duration::from_secs(10);
 const STALL: Duration = Duration::from_secs(15);
+const RETRY_SKIPPED_AFTER: Duration = Duration::from_secs(600);
 
 pub fn spawn(
     id: String,
@@ -74,8 +75,20 @@ pub fn spawn(
                 viewport: (0, 0),
             };
             let agent = http_agent();
+            // Sources that failed before showing a single frame, e.g. H.264
+            // with no decoder installed, are passed over for a while so the
+            // next candidate gets a turn.
+            let mut skipped = vec![false; candidates.len()];
+            let mut skipped_at = Instant::now();
             loop {
-                let Some(found) = candidates.iter().find(|c| probe(&agent, c).is_ok()) else {
+                if skipped_at.elapsed() > RETRY_SKIPPED_AFTER {
+                    skipped.fill(false);
+                }
+                let Some((index, found)) = candidates
+                    .iter()
+                    .enumerate()
+                    .find(|(i, c)| !skipped[*i] && probe(&agent, c).is_ok())
+                else {
                     report(CameraState {
                         error: "no usable stream or snapshot".into(),
                         ..Default::default()
@@ -89,7 +102,9 @@ pub fn spawn(
                     source: Some(found.kind),
                     ..Default::default()
                 });
+                let went_live = std::cell::Cell::new(false);
                 let live = || {
+                    went_live.set(true);
                     report(CameraState {
                         source: Some(found.kind),
                         live: true,
@@ -103,6 +118,13 @@ pub fn spawn(
                 match outcome {
                     Outcome::Stopped => return,
                     Outcome::Failed(error) => {
+                        if !went_live.get() {
+                            skipped[index] = true;
+                            skipped_at = Instant::now();
+                            if std::env::var_os("PRINTWRANGLER_DEBUG").is_some() {
+                                eprintln!("printwrangler: {} skips {}: {error}", cam.id, found.url);
+                            }
+                        }
                         report(CameraState {
                             source: Some(found.kind),
                             live: false,
@@ -349,9 +371,9 @@ impl Scale {
             return;
         }
         self.applied = Some(width);
-        if std::env::var_os("PRINTWALL_DEBUG").is_some() {
+        if std::env::var_os("PRINTWRANGLER_DEBUG").is_some() {
             eprintln!(
-                "printwall: {} scaled to {} (viewport {}x{}, source width {source_width})",
+                "printwrangler: {} scaled to {} (viewport {}x{}, source width {source_width})",
                 caps.parent()
                     .map(|p| p.name().to_string())
                     .unwrap_or_default(),

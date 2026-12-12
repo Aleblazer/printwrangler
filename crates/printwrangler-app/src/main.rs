@@ -1,5 +1,6 @@
 mod bridge;
 mod camera;
+mod discover;
 mod moonraker;
 mod runtime;
 
@@ -8,19 +9,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use printwall_core::config::{self, PrinterConfig};
+use printwrangler_core::config::{self, PrinterConfig};
 
 const USAGE: &str = "\
-Usage: printwall [OPTIONS] [HOST...]
+Usage: printwrangler [OPTIONS] [HOST...]
 
 Shows the cameras and print progress of several Klipper printers.
 Printers come from HOSTs when given, otherwise from the config file.
 
 Options:
-  --config PATH    Config file (default: $XDG_CONFIG_HOME/printwall/config.toml)
+  --config PATH    Config file (default: $XDG_CONFIG_HOME/printwrangler/config.toml)
   --probe          Don't open a window: connect for a few seconds, then print
                    each printer's state and how many frames each camera sent
-  --seconds N      How long --probe runs (default 8)
+  --discover       Don't open a window: list printers found on the network
+  --seconds N      How long --probe and --discover run (default 8)
   -h, --help       Show this help
 ";
 
@@ -28,6 +30,7 @@ struct Args {
     config: Option<PathBuf>,
     hosts: Vec<String>,
     probe: bool,
+    discover: bool,
     seconds: u64,
 }
 
@@ -36,6 +39,7 @@ fn parse_args() -> Result<Args, String> {
         config: None,
         hosts: Vec::new(),
         probe: false,
+        discover: false,
         seconds: 8,
     };
     let mut it = std::env::args().skip(1);
@@ -46,6 +50,7 @@ fn parse_args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             "--probe" => args.probe = true,
+            "--discover" => args.discover = true,
             "--config" => args.config = Some(it.next().ok_or("--config needs a path")?.into()),
             "--seconds" => {
                 args.seconds = it
@@ -90,7 +95,7 @@ fn load_printers(args: &Args) -> Result<(Vec<PrinterConfig>, PathBuf), String> {
 }
 
 /// Runs the runtime without Qt and reports what it saw.
-fn probe(printers: Vec<PrinterConfig>, path: PathBuf, seconds: u64) {
+fn probe(printers: Vec<PrinterConfig>, source: runtime::Source, seconds: u64) {
     #[derive(Default)]
     struct Seen {
         frames: u64,
@@ -114,12 +119,7 @@ fn probe(printers: Vec<PrinterConfig>, path: PathBuf, seconds: u64) {
         s.size = (w, h);
     });
     let started = Instant::now();
-    runtime::start(
-        printers,
-        path.display().to_string(),
-        frames,
-        Box::new(Print(latest.clone())),
-    );
+    runtime::start(printers, source, frames, Box::new(Print(latest.clone())));
     std::thread::sleep(Duration::from_secs(seconds));
     let elapsed = started.elapsed().as_secs_f64();
 
@@ -141,33 +141,60 @@ fn probe(printers: Vec<PrinterConfig>, path: PathBuf, seconds: u64) {
     }
 }
 
+/// Browses for printers without Qt and prints what was found.
+fn discover_printers(seconds: u64) {
+    let (events, rx) = std::sync::mpsc::channel();
+    let _discovery = discover::start(events);
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut found = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if let Ok(runtime::Event::Discovered(f)) = rx.recv_timeout(left) {
+            found = f;
+        }
+    }
+    if found.is_empty() {
+        println!("No printers found in {seconds} s.");
+    }
+    for f in found {
+        println!("{:<24} {:<22} {}", f.name, f.host, f.kind);
+    }
+}
+
 fn main() {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("printwall: {e}\n\n{USAGE}");
+            eprintln!("printwrangler: {e}\n\n{USAGE}");
             std::process::exit(2);
         }
     };
     let (printers, path) = match load_printers(&args) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("printwall: {e}");
+            eprintln!("printwrangler: {e}");
             std::process::exit(1);
         }
     };
     if let Err(e) = gstreamer::init() {
-        eprintln!("printwall: GStreamer: {e}");
+        eprintln!("printwrangler: GStreamer: {e}");
         std::process::exit(1);
     }
 
+    if args.discover {
+        discover_printers(args.seconds);
+        std::process::exit(0);
+    }
+    let source = runtime::Source {
+        path,
+        persist: args.hosts.is_empty(),
+    };
     if args.probe {
-        probe(printers, path, args.seconds);
+        probe(printers, source, args.seconds);
         // Worker threads are still blocked in network reads.
         std::process::exit(0);
     }
 
-    *bridge::PENDING.lock().unwrap() = Some((printers, path.display().to_string()));
+    *bridge::PENDING.lock().unwrap() = Some((printers, source));
     let code = bridge::run_app();
     std::process::exit(code);
 }

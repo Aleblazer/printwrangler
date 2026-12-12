@@ -1,4 +1,4 @@
-//! Pure logic for PrintWall. Nothing here touches the network, Qt or GStreamer,
+//! Pure logic for PrintWrangler. Nothing here touches the network, Qt or GStreamer,
 //! so all of it is unit-tested with plain `cargo test`.
 
 pub mod camera;

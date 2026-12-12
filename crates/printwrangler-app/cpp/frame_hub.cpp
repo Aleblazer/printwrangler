@@ -37,7 +37,7 @@ QImage FrameHub::frame(const QString &camera) const
     return m_frames.value(camera);
 }
 
-void printwall_push_frame(rust::Str camera,
+void printwrangler_push_frame(rust::Str camera,
                           std::int32_t width,
                           std::int32_t height,
                           std::int32_t stride,

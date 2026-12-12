@@ -1,0 +1,6 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/printwrangler">
+    <file alias="icon.svg">icons/org.printwrangler.PrintWrangler.svg</file>
+  </qresource>
+</RCC>

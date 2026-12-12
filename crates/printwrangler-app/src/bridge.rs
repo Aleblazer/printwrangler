@@ -9,14 +9,14 @@ pub mod qobject {
 
     unsafe extern "C++" {
         include!("app_main.h");
-        #[cxx_name = "printwall_run_app"]
+        #[cxx_name = "printwrangler_run_app"]
         fn run_app() -> i32;
     }
 
     unsafe extern "C++" {
         include!("frame_hub.h");
         /// Thread-safe: copies the pixels and wakes the GUI thread.
-        #[cxx_name = "printwall_push_frame"]
+        #[cxx_name = "printwrangler_push_frame"]
         fn push_frame(camera: &str, width: i32, height: i32, stride: i32, rgba: &[u8]);
     }
 
@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex};
 
 use cxx_qt::{CxxQtThread, Threading};
 use cxx_qt_lib::QString;
-use printwall_core::config::PrinterConfig;
+use printwrangler_core::config::PrinterConfig;
 
 use crate::camera::FrameSink;
 use crate::runtime::{self, UiSink};
@@ -65,8 +65,9 @@ pub struct BackendRust {
     state_json: QString,
 }
 
-/// Printers and config path from `main`, claimed once when QML creates the Backend.
-pub static PENDING: Mutex<Option<(Vec<PrinterConfig>, String)>> = Mutex::new(None);
+/// Printers and where they came from, set by `main` and claimed once when QML
+/// creates the Backend.
+pub static PENDING: Mutex<Option<(Vec<PrinterConfig>, runtime::Source)>> = Mutex::new(None);
 
 struct QtSink(CxxQtThread<Backend>);
 
@@ -86,10 +87,10 @@ pub fn qt_frame_sink() -> FrameSink {
 
 impl cxx_qt::Initialize for Backend {
     fn initialize(self: Pin<&mut Self>) {
-        if let Some((printers, config_path)) = PENDING.lock().unwrap().take() {
+        if let Some((printers, source)) = PENDING.lock().unwrap().take() {
             runtime::start(
                 printers,
-                config_path,
+                source,
                 qt_frame_sink(),
                 Box::new(QtSink(self.qt_thread())),
             );
@@ -110,7 +111,7 @@ impl Backend {
         aspect: f64,
         spacing: f64,
     ) -> i32 {
-        printwall_core::grid::best_fit(count.max(0) as u32, width, height, aspect, spacing).columns
-            as i32
+        printwrangler_core::grid::best_fit(count.max(0) as u32, width, height, aspect, spacing)
+            .columns as i32
     }
 }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PrintWrangler
+GenericName=3D Printer Monitor
+Comment=Watch your Klipper printers' cameras and progress at once
+Exec=printwrangler
+Icon=org.printwrangler.PrintWrangler
+Terminal=false
+Categories=Utility;Qt;KDE;
+Keywords=3d printer;klipper;moonraker;mainsail;fluidd;snapmaker;camera;webcam;print;
+SingleMainWindow=true

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.printwrangler.PrintWrangler</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>PrintWrangler</name>
+  <summary>Watch your Klipper printers' cameras and progress at once</summary>
+  <developer id="io.github.aleblazer">
+    <name>Aleblazer</name>
+  </developer>
+  <description>
+    <p>
+      PrintWrangler shows every Klipper printer you have on one wall: each
+      printer's camera, with its print progress, time left and temperatures
+      over it. It talks to Moonraker, so it works with Mainsail and Fluidd
+      setups and with the Snapmaker U1.
+    </p>
+    <ul>
+      <li>Arranges itself for any window shape, from a portrait monitor to an ultrawide strip</li>
+      <li>Finds printers on your network</li>
+      <li>Uses the lightest stream each camera offers, decoded in hardware where possible</li>
+      <li>Remembers each printer's camera and crop choice</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.printwrangler.PrintWrangler.desktop</launchable>
+  <provides>
+    <binary>printwrangler</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>Klipper</keyword>
+    <keyword>Moonraker</keyword>
+    <keyword>3D printer</keyword>
+    <keyword>camera</keyword>
+  </keywords>
+  <requires>
+    <internet>offline-only</internet>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-11">
+      <description>
+        <p>First release: camera wall, printer settings with network discovery, remembered view choices.</p>
+      </description>
+    </release>
+  </releases>
+</component>

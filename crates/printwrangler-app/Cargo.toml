@@ -1,5 +1,5 @@
 [package]
-name = "printwall"
+name = "printwrangler"
 description = "Watch several Klipper printers' cameras and progress at once"
 version.workspace = true
 edition.workspace = true
@@ -13,7 +13,9 @@ gstreamer = "0.25.4"
 gstreamer-app = "0.25.2"
 gstreamer-video = "0.25.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-printwall-core = { path = "../printwall-core" }
+mdns-sd = "0.22.1"
+printwrangler-core = { path = "../printwrangler-core" }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tungstenite = "0.30.0"
 ureq = { version = "3.6.0", default-features = false }

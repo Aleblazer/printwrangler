@@ -34,7 +34,7 @@ private:
 };
 
 // Called from Rust. Copies the RGBA pixels.
-void printwall_push_frame(rust::Str camera,
+void printwrangler_push_frame(rust::Str camera,
                           std::int32_t width,
                           std::int32_t height,
                           std::int32_t stride,
