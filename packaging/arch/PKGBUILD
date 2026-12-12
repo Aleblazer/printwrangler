@@ -41,6 +41,9 @@ build() {
   cd "$_name"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  # Keep build-folder paths (e.g. in cxx-qt's generated headers) out of the binary.
+  export CFLAGS="$CFLAGS -ffile-prefix-map=$srcdir/=" CXXFLAGS="$CXXFLAGS -ffile-prefix-map=$srcdir/="
+  export RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$srcdir/="
   cargo build --frozen --release
 }
 
