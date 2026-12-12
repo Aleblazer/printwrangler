@@ -1,0 +1,173 @@
+mod bridge;
+mod camera;
+mod moonraker;
+mod runtime;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use printwall_core::config::{self, PrinterConfig};
+
+const USAGE: &str = "\
+Usage: printwall [OPTIONS] [HOST...]
+
+Shows the cameras and print progress of several Klipper printers.
+Printers come from HOSTs when given, otherwise from the config file.
+
+Options:
+  --config PATH    Config file (default: $XDG_CONFIG_HOME/printwall/config.toml)
+  --probe          Don't open a window: connect for a few seconds, then print
+                   each printer's state and how many frames each camera sent
+  --seconds N      How long --probe runs (default 8)
+  -h, --help       Show this help
+";
+
+struct Args {
+    config: Option<PathBuf>,
+    hosts: Vec<String>,
+    probe: bool,
+    seconds: u64,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        config: None,
+        hosts: Vec::new(),
+        probe: false,
+        seconds: 8,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--probe" => args.probe = true,
+            "--config" => args.config = Some(it.next().ok_or("--config needs a path")?.into()),
+            "--seconds" => {
+                args.seconds = it
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("--seconds needs a number")?
+            }
+            s if s.starts_with('-') => return Err(format!("unknown option {s}")),
+            host => args.hosts.push(host.to_owned()),
+        }
+    }
+    Ok(args)
+}
+
+/// Reads the config, writing a commented example when there is none.
+fn load_printers(args: &Args) -> Result<(Vec<PrinterConfig>, PathBuf), String> {
+    let path = args.config.clone().unwrap_or_else(config::default_path);
+    if !args.hosts.is_empty() {
+        let printers = args
+            .hosts
+            .iter()
+            .map(|h| PrinterConfig::from_host(h))
+            .collect();
+        return Ok((printers, path));
+    }
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok((
+            config::parse(&text)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+                .printers,
+            path,
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&path, config::EXAMPLE);
+            Ok((Vec::new(), path))
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Runs the runtime without Qt and reports what it saw.
+fn probe(printers: Vec<PrinterConfig>, path: PathBuf, seconds: u64) {
+    #[derive(Default)]
+    struct Seen {
+        frames: u64,
+        size: (u32, u32),
+    }
+    let seen: Arc<Mutex<BTreeMap<String, Seen>>> = Arc::default();
+    let latest: Arc<Mutex<String>> = Arc::default();
+
+    struct Print(Arc<Mutex<String>>);
+    impl runtime::UiSink for Print {
+        fn state(&self, json: String) {
+            *self.0.lock().unwrap() = json;
+        }
+    }
+
+    let frames_seen = seen.clone();
+    let frames: camera::FrameSink = Arc::new(move |id, w, h, _, _| {
+        let mut seen = frames_seen.lock().unwrap();
+        let s = seen.entry(id.to_owned()).or_default();
+        s.frames += 1;
+        s.size = (w, h);
+    });
+    let started = Instant::now();
+    runtime::start(
+        printers,
+        path.display().to_string(),
+        frames,
+        Box::new(Print(latest.clone())),
+    );
+    std::thread::sleep(Duration::from_secs(seconds));
+    let elapsed = started.elapsed().as_secs_f64();
+
+    let state: serde_json::Value =
+        serde_json::from_str(&latest.lock().unwrap()).unwrap_or_default();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&state).unwrap_or_default()
+    );
+    println!("\nFrames in {elapsed:.1} s (including connect and probe time):");
+    for (id, s) in seen.lock().unwrap().iter() {
+        println!(
+            "  {id:<12} {:>5} frames  {:>5.1}/s  {}x{}",
+            s.frames,
+            s.frames as f64 / elapsed,
+            s.size.0,
+            s.size.1
+        );
+    }
+}
+
+fn main() {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("printwall: {e}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let (printers, path) = match load_printers(&args) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("printwall: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = gstreamer::init() {
+        eprintln!("printwall: GStreamer: {e}");
+        std::process::exit(1);
+    }
+
+    if args.probe {
+        probe(printers, path, args.seconds);
+        // Worker threads are still blocked in network reads.
+        std::process::exit(0);
+    }
+
+    *bridge::PENDING.lock().unwrap() = Some((printers, path.display().to_string()));
+    let code = bridge::run_app();
+    std::process::exit(code);
+}

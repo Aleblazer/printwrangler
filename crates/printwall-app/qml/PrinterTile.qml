@@ -1,0 +1,324 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import QtQuick.Window
+import org.kde.kirigami as Kirigami
+import org.printwall.app
+
+// One printer: its main camera filling the tile, other cameras as thumbnails,
+// and a status overlay that sheds detail as the tile gets smaller.
+Rectangle {
+    id: tile
+
+    property var printer
+    property var backend
+
+    // Tap a thumbnail to make it the main camera; double-click to crop or fit.
+    property string selectedCamera: ""
+    property bool crop: false
+
+    readonly property var status: printer ? printer.status : null
+    readonly property var cameras: printer ? printer.cameras : []
+    readonly property var mainCamera: {
+        for (const c of cameras) {
+            if (c.id === selectedCamera) {
+                return c;
+            }
+        }
+        return cameras.length > 0 ? cameras[0] : null;
+    }
+    readonly property var otherCameras: cameras.filter(c => !mainCamera || c.id !== mainCamera.id)
+
+    readonly property string printState: {
+        if (!printer || printer.connection === "connecting") {
+            return "connecting";
+        }
+        if (printer.connection === "offline") {
+            return "offline";
+        }
+        return status ? status.state : "connecting";
+    }
+    readonly property bool active: printState === "printing" || printState === "paused"
+    // Size classes: full detail, one line, or just a name and a bar.
+    readonly property bool compact: width < Kirigami.Units.gridUnit * 18 || height < Kirigami.Units.gridUnit * 10
+    readonly property bool tiny: width < Kirigami.Units.gridUnit * 9 || height < Kirigami.Units.gridUnit * 5
+
+    color: "black"
+    radius: Kirigami.Units.cornerRadius
+    clip: true
+
+    Kirigami.Theme.colorSet: Kirigami.Theme.Complementary
+    Kirigami.Theme.inherit: false
+
+    function stateColor(state) {
+        switch (state) {
+        case "printing":
+            return Kirigami.Theme.highlightColor;
+        case "paused":
+        case "startup":
+        case "connecting":
+            return Kirigami.Theme.neutralTextColor;
+        case "complete":
+            return Kirigami.Theme.positiveTextColor;
+        case "standby":
+            return Kirigami.Theme.disabledTextColor;
+        default: // error, shutdown, cancelled, offline, disconnected
+            return Kirigami.Theme.negativeTextColor;
+        }
+    }
+
+    function duration(seconds) {
+        const s = Math.max(0, Math.round(seconds));
+        const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+        return h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m` : `${s}s`;
+    }
+
+    function heater(label, h) {
+        if (!h) {
+            return "";
+        }
+        const t = Math.round(h.temperature);
+        return h.target > 0 ? `${label} ${t}°/${Math.round(h.target)}°` : `${label} ${t}°`;
+    }
+
+    function toolLabel(tool) {
+        const n = tool.replace(/^extruder/, "");
+        return n === "" ? "Nozzle" : "T" + n;
+    }
+
+    // A CameraView that tells the backend what size it is shown at, so the
+    // stream is scaled down before it reaches the GPU.
+    component CameraFeed: CameraView {
+        id: feed
+
+        property var info
+
+        camera: info ? info.id : ""
+        flipHorizontal: info ? info.flipH : false
+        flipVertical: info ? info.flipV : false
+
+        function report() {
+            if (camera !== "") {
+                tile.backend.command(JSON.stringify({
+                    type: "viewport",
+                    camera: camera,
+                    width: Math.round(width * Screen.devicePixelRatio),
+                    height: Math.round(height * Screen.devicePixelRatio)
+                }));
+            }
+        }
+        onWidthChanged: reportTimer.restart()
+        onHeightChanged: reportTimer.restart()
+        onCameraChanged: reportTimer.restart()
+
+        Timer {
+            id: reportTimer
+            interval: 250
+            onTriggered: feed.report()
+        }
+    }
+
+    CameraFeed {
+        id: mainFeed
+        anchors.fill: parent
+        info: tile.mainCamera
+        fill: tile.crop
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        onDoubleClicked: tile.crop = !tile.crop
+    }
+
+    // Centred in the space above the status overlay.
+    QQC2.Label {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: overlay.top
+        anchors.margins: Kirigami.Units.smallSpacing
+        visible: !mainFeed.hasFrame
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.Wrap
+        elide: Text.ElideRight
+        color: Kirigami.Theme.disabledTextColor
+        text: {
+            if (!tile.printer) {
+                return "";
+            }
+            if (tile.printer.connection === "offline") {
+                return "Can't reach " + tile.printer.host + (tile.compact ? "" : "\n" + tile.printer.error);
+            }
+            if (tile.printer.connection === "connecting") {
+                return "Connecting…";
+            }
+            if (!tile.mainCamera) {
+                return "No camera";
+            }
+            return tile.mainCamera.error || "Starting camera…";
+        }
+    }
+
+    // Other cameras, e.g. the U1's touchscreen mirror.
+    Column {
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.smallSpacing
+        visible: !tile.compact
+
+        Repeater {
+            model: tile.otherCameras.length
+
+            Rectangle {
+                id: thumb
+                required property int index
+                readonly property var info: tile.otherCameras[index]
+
+                width: Math.min(tile.width * 0.22, Kirigami.Units.gridUnit * 12)
+                height: width / (info ? info.aspect : 16 / 9)
+                color: "black"
+                border.color: Qt.rgba(1, 1, 1, 0.35)
+                border.width: 1
+                radius: Kirigami.Units.cornerRadius / 2
+
+                CameraFeed {
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    info: thumb.info
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: tile.selectedCamera = thumb.info.id
+                }
+
+                QQC2.ToolTip.visible: hover.hovered
+                QQC2.ToolTip.text: thumb.info ? thumb.info.name : ""
+                HoverHandler {
+                    id: hover
+                }
+            }
+        }
+    }
+
+    // Status overlay.
+    Rectangle {
+        id: overlay
+
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: info.implicitHeight + Kirigami.Units.largeSpacing * 2
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0) }
+            GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, 0.6) }
+            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.8) }
+        }
+
+        ColumnLayout {
+            id: info
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: tile.tiny ? Kirigami.Units.smallSpacing : Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.smallSpacing
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+
+                Rectangle {
+                    implicitWidth: Kirigami.Units.smallSpacing * 2
+                    implicitHeight: implicitWidth
+                    radius: width / 2
+                    color: tile.stateColor(tile.printState)
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    text: tile.printer ? tile.printer.name : ""
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+                QQC2.Label {
+                    visible: !tile.tiny
+                    text: tile.printState
+                    color: tile.stateColor(tile.printState)
+                }
+                QQC2.Label {
+                    visible: tile.active
+                    text: Math.floor((tile.status ? tile.status.progress : 0) * 100) + "%"
+                    font.bold: true
+                }
+            }
+
+            // Progress bar
+            Rectangle {
+                Layout.fillWidth: true
+                visible: tile.active || tile.printState === "complete"
+                implicitHeight: Math.max(2, Kirigami.Units.smallSpacing)
+                radius: height / 2
+                color: Qt.rgba(1, 1, 1, 0.2)
+
+                Rectangle {
+                    width: parent.width * (tile.status ? tile.status.progress : 0)
+                    height: parent.height
+                    radius: parent.radius
+                    color: tile.stateColor(tile.printState)
+                }
+            }
+
+            QQC2.Label {
+                Layout.fillWidth: true
+                visible: !tile.compact && tile.status !== null && tile.status.filename !== ""
+                text: tile.status ? tile.status.filename.replace(/^.*\//, "").replace(/\.gcode$/i, "") : ""
+                elide: Text.ElideMiddle
+                opacity: 0.85
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !tile.tiny && tile.status !== null
+                spacing: Kirigami.Units.largeSpacing
+
+                QQC2.Label {
+                    visible: tile.active
+                    text: {
+                        const s = tile.status;
+                        if (!s) {
+                            return "";
+                        }
+                        const parts = [tile.duration(s.print_duration)];
+                        if (s.eta !== null) {
+                            parts.push(tile.duration(s.eta) + " left");
+                        }
+                        if (!tile.compact && s.layer !== null && s.total_layers !== null) {
+                            parts.push(`layer ${s.layer}/${s.total_layers}`);
+                        }
+                        return parts.join(" · ");
+                    }
+                }
+                QQC2.Label {
+                    visible: tile.status !== null && tile.status.message !== "" && !tile.active
+                    Layout.fillWidth: true
+                    text: tile.status ? tile.status.message : ""
+                    elide: Text.ElideRight
+                    opacity: 0.85
+                }
+                Item {
+                    Layout.fillWidth: true
+                    visible: !(tile.status !== null && tile.status.message !== "" && !tile.active)
+                }
+                QQC2.Label {
+                    visible: !tile.compact
+                    text: tile.status ? [tile.heater(tile.toolLabel(tile.status.tool), tile.status.nozzle),
+                                         tile.heater("Bed", tile.status.bed)].filter(s => s).join("   ") : ""
+                    opacity: 0.85
+                }
+            }
+        }
+    }
+}
