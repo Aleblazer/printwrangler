@@ -78,6 +78,10 @@ controls:
 - **Double-click a tile** to reset its zoom, or, when not zoomed, to switch
   between fit and crop.
 - **Click a thumbnail** to make it the main camera.
+- **Own Pane** in a tile's menu gives one of its cameras a grid pane of its
+  own, right after the printer's tile, labelled with just the status dot and
+  printer name. It zooms and crops on its own; **Back to …'s Tile** in the
+  pane's menu returns it. The last camera always stays in the tile.
 - **Click the terminal icon** on a tile (or **Console** in its menu) to see
   the printer's console: Moonraker's recent history, then live output, with
   errors in red. A red dot on the icon means errors you haven't seen yet.
@@ -100,8 +104,8 @@ Notifications use the desktop's notification service. Clicking one brings
 PrintWrangler forward. Failures are sent as critical, so they stay until
 dismissed. **Send Test Notification** in Settings checks they get through.
 
-Window size, full screen, and each printer's camera, crop and per-camera
-zoom are remembered in `~/.local/state/printwrangler/view.ini`.
+Window size, full screen, and each printer's camera, crop, per-camera
+zoom and broken-out panes are remembered in `~/.local/state/printwrangler/view.ini`.
 
 ## Cameras
 

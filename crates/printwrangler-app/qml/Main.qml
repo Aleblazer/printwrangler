@@ -44,7 +44,8 @@ Kirigami.ApplicationWindow {
         property int windowWidth: 1280
         property int windowHeight: 760
         property bool fullScreen: false
-        // JSON: printer key -> { crop: bool, camera: webcam name }
+        // JSON: printer key -> { crop, camera, views, panes: [webcam names] };
+        // "<key>#<webcam>" -> { crop, views } for a broken-out camera's pane.
         property string tiles: "{}"
     }
 
@@ -310,9 +311,28 @@ Kirigami.ApplicationWindow {
             anchors.margins: spacing
 
             readonly property real spacing: Kirigami.Units.smallSpacing
-            // Where the console tile goes: after its printer, or -1 when closed.
-            readonly property int consoleAfter: root.consoleOpen ? root.printers.findIndex(p => p.key === root.consoleKey) : -1
-            readonly property int count: root.printers.length + (consoleAfter >= 0 ? 1 : 0)
+            // Grid order: each printer's tile, then its broken-out camera panes,
+            // then the console if it's for that printer.
+            readonly property var layout: {
+                const printerSlots = [], panes = [];
+                let consoleSlot = -1, slot = 0;
+                root.printers.forEach((p, i) => {
+                    printerSlots.push(slot++);
+                    for (const name of tileMemory.get(p.key).panes || []) {
+                        const cam = p.cameras.find(c => c.name === name);
+                        // Kept in place while the printer connects, so the
+                        // layout doesn't jump once its cameras are known.
+                        if (cam || p.connection !== "online") {
+                            panes.push({ printer: i, camera: name, slot: slot++, aspect: cam ? cam.aspect : 16 / 9 });
+                        }
+                    }
+                    if (p.key === root.consoleKey) {
+                        consoleSlot = slot++;
+                    }
+                });
+                return { printerSlots: printerSlots, panes: panes, consoleSlot: consoleSlot, count: slot };
+            }
+            readonly property int count: layout.count
             // Average aspect of each printer's main camera, so a wall of 4:3
             // cameras packs differently from a wall of 16:9 ones.
             readonly property real aspect: {
@@ -322,6 +342,10 @@ Kirigami.ApplicationWindow {
                         sum += p.cameras[0].aspect;
                         n++;
                     }
+                }
+                for (const pane of layout.panes) {
+                    sum += pane.aspect;
+                    n++;
                 }
                 return n > 0 ? sum / n : 16 / 9;
             }
@@ -345,7 +369,7 @@ Kirigami.ApplicationWindow {
 
                 PrinterTile {
                     required property int index
-                    readonly property int slot: wall.consoleAfter >= 0 && index > wall.consoleAfter ? index + 1 : index
+                    readonly property int slot: wall.layout.printerSlots[index] ?? index
                     x: wall.cellX(slot)
                     y: wall.cellY(slot)
                     width: wall.cellWidth
@@ -361,12 +385,35 @@ Kirigami.ApplicationWindow {
                 }
             }
 
+            // Cameras broken out of their printer's tile.
+            Repeater {
+                model: wall.layout.panes.length
+
+                PrinterTile {
+                    required property int index
+                    readonly property var entry: wall.layout.panes[index]
+                    x: entry ? wall.cellX(entry.slot) : 0
+                    y: entry ? wall.cellY(entry.slot) : 0
+                    width: wall.cellWidth
+                    height: wall.cellHeight
+                    printer: entry ? root.printers[entry.printer] : null
+                    pane: entry ? entry.camera : ""
+                    backend: appBackend
+                    viewMemory: tileMemory
+                    appActions: [root.settingsAction, root.fullScreenAction]
+                    options: root.options
+                    onEditRequested: root.openSettings(printer.key)
+                    onConsoleRequested: root.openConsole(printer.key)
+                    onControlRequested: action => root.control(printer.key, action)
+                }
+            }
+
             Rectangle {
                 id: consoleTile
 
-                visible: wall.consoleAfter >= 0
-                x: wall.cellX(wall.consoleAfter + 1)
-                y: wall.cellY(wall.consoleAfter + 1)
+                visible: wall.layout.consoleSlot >= 0
+                x: wall.cellX(wall.layout.consoleSlot)
+                y: wall.cellY(wall.layout.consoleSlot)
                 width: wall.cellWidth
                 height: wall.cellHeight
                 clip: true

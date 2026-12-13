@@ -7,6 +7,8 @@ import org.printwrangler.app
 
 // One printer: its main camera filling the tile, other cameras as thumbnails,
 // and a status overlay that sheds detail as the tile gets smaller.
+// With `pane` set, it is instead a pane for one camera broken out of the
+// printer's tile, labelled with just the status dot and printer name.
 Rectangle {
     id: tile
 
@@ -18,6 +20,10 @@ Rectangle {
     property list<QtObject> appActions
     // App options (appState.options): print controls show only when on.
     property var options: ({})
+    // The webcam name this pane shows, for a broken-out camera; "" for the
+    // printer's own tile.
+    property string pane: ""
+    readonly property bool isPane: pane !== ""
 
     signal editRequested
     signal consoleRequested
@@ -29,14 +35,25 @@ Rectangle {
     // printer key, and zoom and pan by webcam name too.
     // Bindings on the remembered state, so they also pick it up once it loads.
     readonly property string key: printer ? printer.key : ""
-    readonly property var saved: viewMemory && key !== "" ? viewMemory.get(key) : ({})
+    // A pane remembers its crop and zoom apart from the printer's tile.
+    readonly property string memoryKey: isPane ? `${key}#${pane}` : key
+    readonly property var saved: viewMemory && key !== "" ? viewMemory.get(memoryKey) : ({})
+    // Webcam names broken out into panes of their own.
+    readonly property var brokenOut: viewMemory && key !== "" ? viewMemory.get(key).panes || [] : []
+    function setBrokenOut(name, out) {
+        const list = brokenOut.filter(n => n !== name);
+        if (out) {
+            list.push(name);
+        }
+        viewMemory.set(key, "panes", list);
+    }
     readonly property string selectedCamera: saved.camera || ""
     readonly property bool crop: saved.crop || false
     function selectCamera(name) {
         viewMemory.set(key, "camera", name);
     }
     function toggleCrop() {
-        viewMemory.set(key, "crop", !crop);
+        viewMemory.set(memoryKey, "crop", !crop);
     }
     // Zoom and pan per camera: {name: {zoom, x, y}}.
     readonly property var savedViews: saved.views || ({})
@@ -61,11 +78,14 @@ Rectangle {
         } else {
             return;
         }
-        viewMemory.set(key, "views", views);
+        viewMemory.set(memoryKey, "views", views);
     }
 
     readonly property var status: printer ? printer.status : null
-    readonly property var cameras: printer ? printer.cameras : []
+    // Every camera the printer shows, then the ones this tile shows.
+    readonly property var allCameras: printer ? printer.cameras : []
+    readonly property var cameras: isPane ? allCameras.filter(c => c.name === pane)
+                                          : allCameras.filter(c => !brokenOut.includes(c.name))
     readonly property var mainCamera: {
         for (const c of cameras) {
             if (c.name === selectedCamera) {
@@ -257,6 +277,7 @@ Rectangle {
             id: cameraMenu
             title: "Camera"
             enabled: tile.cameras.length > 1
+            Component.onCompleted: if (tile.isPane) menu.removeMenu(cameraMenu)
 
             Instantiator {
                 model: tile.cameras.length
@@ -271,6 +292,36 @@ Rectangle {
                 onObjectAdded: (index, object) => cameraMenu.insertItem(index, object)
                 onObjectRemoved: (index, object) => cameraMenu.removeItem(object)
             }
+        }
+        // Each camera but the last left in the tile can get a pane of its own.
+        QQC2.Menu {
+            id: paneMenu
+            title: "Own Pane"
+            enabled: tile.allCameras.length > 1
+            Component.onCompleted: if (tile.isPane) menu.removeMenu(paneMenu)
+
+            Instantiator {
+                model: tile.allCameras.length
+                delegate: QQC2.MenuItem {
+                    required property int index
+                    readonly property var info: tile.allCameras[index]
+                    readonly property bool out: info !== undefined && tile.brokenOut.includes(info.name)
+                    text: info ? info.name : ""
+                    checkable: true
+                    checked: out
+                    enabled: out || tile.cameras.length > 1
+                    onTriggered: tile.setBrokenOut(info.name, !out)
+                }
+                onObjectAdded: (index, object) => paneMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => paneMenu.removeItem(object)
+            }
+        }
+        QQC2.MenuItem {
+            visible: tile.isPane
+            height: visible ? implicitHeight : 0
+            text: `Back to ${tile.printer ? tile.printer.name : "the Printer"}'s Tile`
+            icon.name: "view-restore"
+            onTriggered: tile.setBrokenOut(tile.pane, false)
         }
         QQC2.MenuItem {
             text: tile.consoleErrors > 0 ? `Console (${tile.consoleErrors} new error${tile.consoleErrors === 1 ? "" : "s"})` : "Console"
@@ -443,18 +494,18 @@ Rectangle {
                     elide: Text.ElideRight
                 }
                 QQC2.Label {
-                    visible: !tile.tiny
+                    visible: !tile.tiny && !tile.isPane
                     text: tile.printState
                     color: tile.stateColor(tile.printState)
                 }
                 QQC2.Label {
-                    visible: tile.active
+                    visible: tile.active && !tile.isPane
                     text: Math.floor((tile.status ? tile.status.progress : 0) * 100) + "%"
                     font.bold: true
                 }
                 // Console, with a dot for errors not yet seen.
                 QQC2.ToolButton {
-                    visible: !tile.tiny
+                    visible: !tile.tiny && !tile.isPane
                     Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
                     Layout.preferredHeight: Layout.preferredWidth
                     padding: Kirigami.Units.smallSpacing
@@ -485,7 +536,7 @@ Rectangle {
             // Progress bar
             Rectangle {
                 Layout.fillWidth: true
-                visible: tile.active || tile.printState === "complete"
+                visible: !tile.isPane && (tile.active || tile.printState === "complete")
                 implicitHeight: Math.max(2, Kirigami.Units.smallSpacing)
                 radius: height / 2
                 color: Qt.rgba(1, 1, 1, 0.2)
@@ -500,7 +551,7 @@ Rectangle {
 
             QQC2.Label {
                 Layout.fillWidth: true
-                visible: !tile.compact && tile.status !== null && tile.status.filename !== ""
+                visible: !tile.isPane && !tile.compact && tile.status !== null && tile.status.filename !== ""
                 text: tile.status ? tile.status.filename.replace(/^.*\//, "").replace(/\.gcode$/i, "") : ""
                 elide: Text.ElideMiddle
                 opacity: 0.85
@@ -510,7 +561,7 @@ Rectangle {
             // hollow when empty), then the spool or active filament.
             RowLayout {
                 Layout.fillWidth: true
-                visible: !tile.compact && (tile.slots.length > 0 || tile.filamentText !== "")
+                visible: !tile.isPane && !tile.compact && (tile.slots.length > 0 || tile.filamentText !== "")
                 spacing: Kirigami.Units.smallSpacing
 
                 Repeater {
@@ -559,7 +610,7 @@ Rectangle {
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: !tile.tiny && tile.status !== null
+                visible: !tile.isPane && !tile.tiny && tile.status !== null
                 spacing: Kirigami.Units.largeSpacing
 
                 QQC2.Label {
