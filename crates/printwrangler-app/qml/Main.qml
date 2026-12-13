@@ -46,8 +46,6 @@ Kirigami.ApplicationWindow {
         property bool fullScreen: false
         // JSON: printer key -> { crop: bool, camera: webcam name }
         property string tiles: "{}"
-        // The console panel's width, as dragged; 0 for the default.
-        property int consoleWidth: 0
     }
 
     // What tiles use to read and write their remembered choices.
@@ -116,8 +114,8 @@ Kirigami.ApplicationWindow {
     }
 
     // The console panel, for the printer with this key.
-    // The console sits beside the cameras, which make room for it, so it
-    // never covers the printer it's for.
+    // The console is one more tile in the grid, right after its printer's,
+    // so it never covers a camera.
     property string consoleKey: ""
     readonly property bool consoleOpen: consoleKey !== ""
     function openConsole(key) {
@@ -308,14 +306,13 @@ Kirigami.ApplicationWindow {
         Item {
             id: wall
 
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: consoleDock.left
+            anchors.fill: parent
             anchors.margins: spacing
 
             readonly property real spacing: Kirigami.Units.smallSpacing
-            readonly property int count: root.printers.length
+            // Where the console tile goes: after its printer, or -1 when closed.
+            readonly property int consoleAfter: root.consoleOpen ? root.printers.findIndex(p => p.key === root.consoleKey) : -1
+            readonly property int count: root.printers.length + (consoleAfter >= 0 ? 1 : 0)
             // Average aspect of each printer's main camera, so a wall of 4:3
             // cameras packs differently from a wall of 16:9 ones.
             readonly property real aspect: {
@@ -333,27 +330,59 @@ Kirigami.ApplicationWindow {
             readonly property real cellWidth: (width - spacing * (columns - 1)) / columns
             readonly property real cellHeight: (height - spacing * (rows - 1)) / rows
 
-            Grid {
-                columns: wall.columns
-                spacing: wall.spacing
+            // Grid cells are placed by hand rather than with a Grid, so opening
+            // the console moves tiles instead of recreating them.
+            function cellX(slot) {
+                return (slot % columns) * (cellWidth + spacing);
+            }
+            function cellY(slot) {
+                return Math.floor(slot / columns) * (cellHeight + spacing);
+            }
 
-                Repeater {
-                    // By count, so tiles survive each state update.
-                    model: wall.count
+            Repeater {
+                // By count, so tiles survive each state update.
+                model: root.printers.length
 
-                    PrinterTile {
-                        required property int index
-                        width: wall.cellWidth
-                        height: wall.cellHeight
-                        printer: root.printers[index]
-                        backend: appBackend
-                        viewMemory: tileMemory
-                        appActions: [root.settingsAction, root.fullScreenAction]
-                        options: root.options
-                        onEditRequested: root.openSettings(printer.key)
-                        onConsoleRequested: root.openConsole(printer.key)
-                        onControlRequested: action => root.control(printer.key, action)
-                    }
+                PrinterTile {
+                    required property int index
+                    readonly property int slot: wall.consoleAfter >= 0 && index > wall.consoleAfter ? index + 1 : index
+                    x: wall.cellX(slot)
+                    y: wall.cellY(slot)
+                    width: wall.cellWidth
+                    height: wall.cellHeight
+                    printer: root.printers[index]
+                    backend: appBackend
+                    viewMemory: tileMemory
+                    appActions: [root.settingsAction, root.fullScreenAction]
+                    options: root.options
+                    onEditRequested: root.openSettings(printer.key)
+                    onConsoleRequested: root.openConsole(printer.key)
+                    onControlRequested: action => root.control(printer.key, action)
+                }
+            }
+
+            Rectangle {
+                id: consoleTile
+
+                visible: wall.consoleAfter >= 0
+                x: wall.cellX(wall.consoleAfter + 1)
+                y: wall.cellY(wall.consoleAfter + 1)
+                width: wall.cellWidth
+                height: wall.cellHeight
+                clip: true
+                color: Kirigami.Theme.backgroundColor
+                Kirigami.Theme.colorSet: Kirigami.Theme.Window
+                Kirigami.Theme.inherit: false
+
+                ConsolePanel {
+                    id: consolePanel
+                    anchors.fill: parent
+                    printer: root.printers.find(p => p.key === root.consoleKey) || null
+                    backend: appBackend
+                    canSend: root.options.console_commands === true
+                    canControl: root.options.print_controls === true
+                    onControlRequested: action => root.control(root.consoleKey, action)
+                    onCloseRequested: root.closeConsole()
                 }
             }
 
@@ -368,70 +397,13 @@ Kirigami.ApplicationWindow {
             }
         }
 
-        // The console, docked at the right. Drag its left edge to resize it.
-        Rectangle {
-            id: consoleDock
-
-            readonly property real wanted: viewSettings.consoleWidth > 0 ? viewSettings.consoleWidth
-                                                                         : Math.max(Kirigami.Units.gridUnit * 22, wallPage.width * 0.32)
-            readonly property real maxWidth: Math.max(Kirigami.Units.gridUnit * 12, wallPage.width - Kirigami.Units.gridUnit * 10)
-
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            anchors.right: parent.right
-            width: root.consoleOpen ? Math.min(wanted, maxWidth) : 0
-            visible: width > 0
-            clip: true
-            color: Kirigami.Theme.backgroundColor
-            Kirigami.Theme.colorSet: Kirigami.Theme.Window
-            Kirigami.Theme.inherit: false
-
-            ConsolePanel {
-                id: consolePanel
-                anchors.fill: parent
-                anchors.leftMargin: 1
-                printer: root.printers.find(p => p.key === root.consoleKey) || null
-                backend: appBackend
-                canSend: root.options.console_commands === true
-                canControl: root.options.print_controls === true
-                onControlRequested: action => root.control(root.consoleKey, action)
-                onCloseRequested: root.closeConsole()
-            }
-
-            Kirigami.Separator {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-            }
-            // Resize handle along the left edge.
-            MouseArea {
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                width: Kirigami.Units.smallSpacing * 2
-                cursorShape: Qt.SplitHCursor
-                property real startX: 0
-                property real startWidth: 0
-                onPressed: mouse => {
-                    startX = mapToItem(wallPage, mouse.x, 0).x;
-                    startWidth = consoleDock.width;
-                }
-                onPositionChanged: mouse => {
-                    const x = mapToItem(wallPage, mouse.x, 0).x;
-                    const w = Math.round(startWidth + startX - x);
-                    viewSettings.consoleWidth = Math.max(Kirigami.Units.gridUnit * 14, Math.min(consoleDock.maxWidth, w));
-                }
-                onDoubleClicked: viewSettings.consoleWidth = 0
-            }
-        }
-
         // Floating toolbar.
         Rectangle {
             id: chrome
 
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.right: consoleDock.left
+            anchors.right: parent.right
             height: bar.implicitHeight + Kirigami.Units.smallSpacing * 2
             opacity: wallPage.chromeShown ? 1 : 0
             visible: opacity > 0
