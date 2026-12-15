@@ -1,6 +1,11 @@
-# PrintWrangler
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.png">
+    <img src="docs/banner-light.png" alt="PrintWrangler" width="537">
+  </picture>
+</h1>
 
-Keep an eye on all your 3D printers at once.
+<p align="center"><strong>Keep an eye on all your 3D printers at once.</strong></p>
 
 PrintWrangler is a Linux desktop app that shows the camera from every Klipper
 printer you own in one window, with each print's progress, time left and
