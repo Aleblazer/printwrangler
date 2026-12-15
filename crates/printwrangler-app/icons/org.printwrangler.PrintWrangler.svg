@@ -1,41 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#36404f"/>
-      <stop offset="1" stop-color="#1c222b"/>
-    </linearGradient>
-    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#4f5d70"/>
-      <stop offset="1" stop-color="#2e3743"/>
-    </linearGradient>
-  </defs>
-  <!-- base -->
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg)"/>
-  <!-- four camera tiles -->
-  <g>
-    <rect x="20" y="22" width="42" height="34" rx="6" fill="url(#screen)"/>
-    <rect x="66" y="22" width="42" height="34" rx="6" fill="url(#screen)"/>
-    <rect x="20" y="60" width="42" height="34" rx="6" fill="url(#screen)"/>
-    <rect x="66" y="60" width="42" height="34" rx="6" fill="url(#screen)"/>
-  </g>
-  <!-- a print on the first tile: nozzle and part -->
-  <path d="M35 30 h12 v5 l-4 5 h-4 l-4 -5 z" fill="#c8d1dc"/>
-  <rect x="33" y="43" width="16" height="5" rx="1" fill="#f67400"/>
-  <!-- progress bars -->
-  <g>
-    <rect x="25" y="50" width="32" height="3" rx="1.5" fill="#ffffff" opacity="0.18"/>
-    <rect x="25" y="50" width="22" height="3" rx="1.5" fill="#3daee9"/>
-    <rect x="71" y="50" width="32" height="3" rx="1.5" fill="#27ae60"/>
-    <rect x="25" y="88" width="32" height="3" rx="1.5" fill="#ffffff" opacity="0.18"/>
-    <rect x="25" y="88" width="12" height="3" rx="1.5" fill="#f67400"/>
-    <rect x="71" y="88" width="32" height="3" rx="1.5" fill="#ffffff" opacity="0.18"/>
-    <rect x="71" y="88" width="27" height="3" rx="1.5" fill="#3daee9"/>
-  </g>
-  <!-- the lasso: a rope loop around the wall, its tail trailing off -->
-  <g fill="none" stroke-linecap="round">
-    <ellipse cx="64" cy="58" rx="52" ry="44" stroke="#8a5a2b" stroke-width="7" opacity="0.45"/>
-    <ellipse cx="64" cy="58" rx="52" ry="44" stroke="#e0a85a" stroke-width="4.5" stroke-dasharray="9 3"/>
-    <path d="M100 90 C 106 102, 98 110, 110 116" stroke="#e0a85a" stroke-width="4.5"/>
-    <circle cx="100" cy="90" r="5" fill="#c58b45" stroke="none"/>
-  </g>
+  <!-- A DIY printer toolhead (front fan, cowl, nozzle) with a lasso cinched
+       round it. Kept to a few bold shapes so it still reads at 16 px. -->
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="#232a34"/>
+  <!-- the rope's back half, behind the head -->
+  <path d="M14 62 A50 11 0 0 1 114 62" fill="none" stroke="#a8743a" stroke-width="8"/>
+  <!-- the toolhead: body, top light, hotend fan, cowl, nozzle -->
+  <path d="M52 14 h24 a12 12 0 0 1 12 12 v48 l-10 18 h-28 l-10 -18 v-48 a12 12 0 0 1 12 -12 z" fill="#1b9fe0"/>
+  <rect x="56" y="19" width="16" height="6" rx="3" fill="#eef2f6"/>
+  <circle cx="64" cy="44" r="14" fill="#141920"/>
+  <circle cx="64" cy="44" r="5" fill="#9aa6b8"/>
+  <path d="M42 74 h44 l-8 18 h-28 z" fill="#eef2f6"/>
+  <path d="M57 92 h14 l-7 12 z" fill="#f0b84e"/>
+  <!-- the rope's front half, then the knot and the trailing end -->
+  <path d="M14 62 A50 11 0 0 0 114 62" fill="none" stroke="#e8b060" stroke-width="9"/>
+  <rect x="98" y="64" width="14" height="14" rx="4" fill="#b9813d" transform="rotate(40 105 71)"/>
+  <path d="M105 77 C 114 88, 98 98, 110 112" fill="none" stroke="#e8b060" stroke-width="7" stroke-linecap="round"/>
 </svg>
