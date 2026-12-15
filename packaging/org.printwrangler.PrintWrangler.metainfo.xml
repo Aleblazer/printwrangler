@@ -17,11 +17,23 @@
     </p>
     <ul>
       <li>Arranges itself for any window shape, from a portrait monitor to an ultrawide strip</li>
+      <li>Zoom into any camera, and give a printer's second camera a pane of its own</li>
+      <li>Shows the loaded filament from Happy Hare, Snapmaker U1 tools or Spoolman</li>
+      <li>Each printer's console, with errors highlighted</li>
+      <li>Desktop notifications when a print finishes, pauses or fails</li>
       <li>Finds printers on your network</li>
-      <li>Uses the lightest stream each camera offers, decoded in hardware where possible</li>
-      <li>Remembers each printer's camera and crop choice</li>
+      <li>Watch-only by default; sending G-code and pausing or cancelling prints can be turned on</li>
     </ul>
   </description>
+  <url type="homepage">https://github.com/Aleblazer/printwrangler</url>
+  <url type="bugtracker">https://github.com/Aleblazer/printwrangler/issues</url>
+  <url type="vcs-browser">https://github.com/Aleblazer/printwrangler</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Three printers, with one printer's console open</caption>
+      <image>https://raw.githubusercontent.com/Aleblazer/printwrangler/v0.1.0/docs/screenshot.jpg</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">org.printwrangler.PrintWrangler.desktop</launchable>
   <provides>
     <binary>printwrangler</binary>
@@ -45,9 +57,15 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.0" date="2026-12-11">
+    <release version="0.1.0" date="2026-12-14">
       <description>
-        <p>First release: camera wall, printer settings with network discovery, remembered view choices.</p>
+        <p>First release.</p>
+        <ul>
+          <li>Camera wall that fits any window shape, with zoom and per-camera panes</li>
+          <li>Print progress, time left, temperatures and filament for each printer</li>
+          <li>Printer console, desktop notifications, and optional print controls</li>
+          <li>Network discovery, HTTPS and API keys, WebRTC cameras</li>
+        </ul>
       </description>
     </release>
   </releases>

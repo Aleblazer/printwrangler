@@ -4,6 +4,7 @@ description = "Pure logic for PrintWrangler: config, Moonraker status, camera so
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }

@@ -4,6 +4,7 @@ description = "Watch several Klipper printers' cameras and progress at once"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 cxx = "1"

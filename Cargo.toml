@@ -6,3 +6,4 @@ members = ["crates/printwrangler-core", "crates/printwrangler-app"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/Aleblazer/printwrangler"

@@ -6,6 +6,7 @@ pkgver=0.1.0.r0.g0000000
 pkgrel=1
 pkgdesc="Watch your Klipper printers' cameras and progress at once"
 arch=('x86_64' 'aarch64')
+url="https://github.com/Aleblazer/printwrangler"
 license=('MIT')
 depends=(
   'gcc-libs' 'glibc'
