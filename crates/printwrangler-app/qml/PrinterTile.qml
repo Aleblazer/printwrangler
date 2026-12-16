@@ -644,7 +644,9 @@ Rectangle {
                 QQC2.Label {
                     visible: !tile.compact
                     text: tile.status ? [tile.heater(tile.toolLabel(tile.status.tool), tile.status.nozzle),
-                                         tile.heater("Bed", tile.status.bed)].filter(s => s).join("   ") : ""
+                                         tile.heater("Bed", tile.status.bed),
+                                         tile.options.show_chamber !== false ? tile.heater("Chamber", tile.status.chamber) : ""
+                                        ].filter(s => s).join("   ") : ""
                     opacity: 0.85
                 }
             }

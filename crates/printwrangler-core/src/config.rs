@@ -37,6 +37,9 @@ pub struct Options {
     pub console_commands: bool,
     /// Pause, resume, cancel and emergency stop.
     pub print_controls: bool,
+    /// The chamber's temperature next to the nozzle's and bed's, on printers
+    /// that have a sensor named for it.
+    pub show_chamber: bool,
 }
 
 impl Default for Options {
@@ -48,6 +51,7 @@ impl Default for Options {
             notify_connection_lost: true,
             console_commands: false,
             print_controls: false,
+            show_chamber: true,
         }
     }
 }

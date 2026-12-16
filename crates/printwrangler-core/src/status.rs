@@ -32,7 +32,32 @@ pub fn subscribe_objects(available: &[String]) -> Vec<String> {
             out.push(name.clone());
         }
     }
+    if let Some(chamber) = chamber_object(available.iter().map(String::as_str)) {
+        out.push(chamber.to_owned());
+    }
     out
+}
+
+/// Klipper object types that can measure a chamber, best first: a heater
+/// has a target to show, a temperature fan may, a plain sensor doesn't.
+const CHAMBER_TYPES: &[&str] = &["heater_generic", "temperature_fan", "temperature_sensor"];
+
+/// The object that measures the chamber, if one is named like it, e.g.
+/// `temperature_sensor chamber`, `heater_generic chamber_heater`, or the
+/// Snapmaker U1's `temperature_sensor cavity`.
+pub fn chamber_object<'a>(objects: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    objects
+        .into_iter()
+        .filter_map(|object| {
+            let (kind, name) = object.split_once(' ')?;
+            let kind = CHAMBER_TYPES.iter().position(|t| *t == kind)?;
+            let name = name.trim().to_ascii_lowercase();
+            let exact = matches!(name.as_str(), "chamber" | "enclosure" | "cavity");
+            let named = exact || ["chamber", "enclosure"].iter().any(|w| name.contains(w));
+            named.then_some(((kind, !exact), object))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, object)| object)
 }
 
 /// `extruder` is tool 0, `extruderN` is tool N.
@@ -146,6 +171,8 @@ impl PrinterStatus {
             tool: tool.to_owned(),
             nozzle: self.heater(tool),
             bed: self.heater("heater_bed"),
+            chamber: chamber_object(self.objects.keys().map(String::as_str))
+                .and_then(|o| self.heater(o)),
             slots: self.slots(tool),
         }
     }
@@ -261,6 +288,9 @@ pub struct Summary {
     pub tool: String,
     pub nozzle: Option<Heater>,
     pub bed: Option<Heater>,
+    /// The chamber's temperature, when a sensor or heater is named for it.
+    /// Its target is 0 for a plain sensor.
+    pub chamber: Option<Heater>,
     /// Loaded filaments, when the printer reports them.
     pub slots: Vec<Slot>,
 }
@@ -269,6 +299,84 @@ pub struct Summary {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn finds_the_chamber() {
+        let pick = |names: &[&'static str]| chamber_object(names.iter().copied());
+        // Voron: one among many sensors, including an aht10 twin of each.
+        assert_eq!(
+            pick(&[
+                "aht10 unit0_Env0",
+                "temperature_sensor unit0_Env0",
+                "temperature_sensor Nitehawk",
+                "temperature_sensor chamber"
+            ]),
+            Some("temperature_sensor chamber")
+        );
+        // Snapmaker U1 calls it the cavity.
+        assert_eq!(
+            pick(&["temperature_sensor cavity", "heater_generic dragonbreath"]),
+            Some("temperature_sensor cavity")
+        );
+        // A heater beats a sensor; an exact name beats a longer one.
+        assert_eq!(
+            pick(&[
+                "temperature_sensor chamber",
+                "heater_generic chamber_heater"
+            ]),
+            Some("heater_generic chamber_heater")
+        );
+        assert_eq!(
+            pick(&[
+                "temperature_sensor chamber_top",
+                "temperature_sensor Chamber"
+            ]),
+            Some("temperature_sensor Chamber")
+        );
+        // No chamber: nothing, and other kinds of object don't count.
+        assert_eq!(
+            pick(&["temperature_sensor M8P", "temperature_host CM4"]),
+            None
+        );
+        assert_eq!(pick(&["gcode_macro chamber_heat", "aht10 chamber"]), None);
+    }
+
+    #[test]
+    fn shows_the_chamber() {
+        let list: Vec<String> = [
+            "extruder",
+            "heater_bed",
+            "temperature_sensor M8P",
+            "heater_generic chamber",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let objects = subscribe_objects(&list);
+        assert!(objects.contains(&"heater_generic chamber".to_string()));
+        assert!(!objects.contains(&"temperature_sensor M8P".to_string()));
+
+        let mut s = PrinterStatus::default();
+        s.apply(&json!({"heater_generic chamber": {"temperature": 41.2, "target": 45.0}}));
+        assert_eq!(
+            s.summary().chamber,
+            Some(Heater {
+                temperature: 41.2,
+                target: 45.0
+            })
+        );
+        s.clear();
+        s.apply(&json!({"temperature_sensor cavity": {"temperature": 27.0}}));
+        assert_eq!(
+            s.summary().chamber,
+            Some(Heater {
+                temperature: 27.0,
+                target: 0.0
+            })
+        );
+        s.clear();
+        assert_eq!(s.summary().chamber, None);
+    }
 
     #[test]
     fn subscribes_to_every_extruder() {

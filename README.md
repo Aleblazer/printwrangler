@@ -18,8 +18,8 @@ and Fluidd setups work, and so does the Snapmaker U1.
 
 - **One window, every printer.** The cameras rearrange themselves to fit
   whatever shape the window is, from a tall monitor to a wide strip.
-- **Print status at a glance:** progress, time left, layer, nozzle and bed
-  temperatures, and the filament loaded (Happy Hare MMU gates, Snapmaker U1
+- **Print status at a glance:** progress, time left, layer, nozzle, bed and
+  chamber temperatures, and the filament loaded (Happy Hare MMU gates, Snapmaker U1
   tools, or your Spoolman spool).
 - **Zoom in** on any camera with the scroll wheel, and drag to look around.
 - **Several cameras per printer.** Switch between them, or give a second
@@ -92,6 +92,9 @@ PrintWrangler remembers your window size, and each camera's zoom and crop.
 Open **Settings** (Ctrl+,) to add, edit, reorder or remove printers, and to
 choose:
 
+- **Tiles:** whether to show the chamber temperature. It appears on printers
+  with a sensor or heater named `chamber` or `enclosure` (or the Snapmaker
+  U1's `cavity`).
 - **Notifications:** which events show a desktop notification. Use **Send
   Test Notification** to check they're working.
 - **Control:** whether you can send G-code from the console, and whether

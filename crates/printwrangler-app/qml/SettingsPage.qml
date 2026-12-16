@@ -260,6 +260,17 @@ Kirigami.ScrollablePage {
 
         Kirigami.ListSectionHeader {
             Layout.fillWidth: true
+            text: "Tiles"
+        }
+        QQC2.CheckBox {
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            text: "Show the chamber temperature, on printers with a chamber sensor"
+            checked: page.options.show_chamber !== false
+            onToggled: page.setOption("show_chamber", checked)
+        }
+
+        Kirigami.ListSectionHeader {
+            Layout.fillWidth: true
             text: "Notifications"
         }
         QQC2.Label {
